@@ -1,0 +1,78 @@
+name: Data crawling request
+description: Describe the data you would like to collect.
+title: '[Crawl] '
+labels:
+    - documentation
+body:
+    - type: markdown
+      attributes:
+          value: Automated analysis and crawling are not yet available; requests require manual follow-up.
+    - type: textarea
+      id: domain
+      attributes:
+          label: Content domain
+          description: Describe the subject, purpose and content to collect.
+      validations:
+          required: true
+    - type: input
+      id: time_span
+      attributes:
+          label: Time span
+          description: Specify the date range or historical coverage.
+      validations:
+          required: true
+    - type: input
+      id: region
+      attributes:
+          label: Geographic scope
+          description: Specify the countries, regions or locations to cover.
+      validations:
+          required: true
+    - type: textarea
+      id: sources
+      attributes:
+          label: Suggested sources
+          description: List any known source websites, one URL per line. Leave empty if none are known.
+    - type: textarea
+      id: fields
+      attributes:
+          label: Data fields
+          description: List the desired fields and their meanings.
+      validations:
+          required: true
+    - type: dropdown
+      id: frequency
+      attributes:
+          label: Update frequency
+          options:
+              - Hourly
+              - Daily
+              - Weekly
+              - Monthly
+      validations:
+          required: true
+    - type: input
+      id: webhook
+      attributes:
+          label: Webhook URL
+          description: Optional. Issues are public; do not include credentials, tokens or private URLs.
+    - type: dropdown
+      id: agent
+      attributes:
+          label: AI agent
+          description: Select the agent for requirement analysis and source implementation.
+          options:
+              - Copilot
+              - OpenAI Codex
+              - Gemini CLI
+              - Claude Code
+              - Qoder CLI
+              - Kimi CLI
+              - Kilo CLI
+      validations:
+          required: true
+    - type: textarea
+      id: details
+      attributes:
+          label: Additional details
+          description: Add other requirements or acceptance criteria in Markdown.
