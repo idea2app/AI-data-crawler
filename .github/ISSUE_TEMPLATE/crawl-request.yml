@@ -4,9 +4,6 @@ title: '[Crawl] '
 labels:
     - documentation
 body:
-    - type: markdown
-      attributes:
-          value: Automated analysis and crawling are not yet available; requests require manual follow-up.
     - type: textarea
       id: domain
       attributes:
@@ -51,11 +48,6 @@ body:
               - Monthly
       validations:
           required: true
-    - type: input
-      id: webhook
-      attributes:
-          label: Webhook URL
-          description: Optional. Issues are public; do not include credentials, tokens or private URLs.
     - type: dropdown
       id: agent
       attributes:
