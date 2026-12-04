@@ -33,11 +33,14 @@ jobs:
             }
             npm ci
           fi
+      - name: Set scheduling time
+        run: echo "CRAWL_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
       - name: Install selected browsers
         env:
           CRAWL_MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
         run: node scripts/crawl-scheduler.mjs browsers
       - name: Collect
+        id: collect
         env:
           CRAWL_MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
         run: node scripts/crawl-scheduler.mjs collect
@@ -81,3 +84,6 @@ jobs:
         env:
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
         run: node scripts/crawl-scheduler.mjs notify
+      - name: Report crawler failures
+        if: always() && steps.collect.outcome == 'success'
+        run: node scripts/crawl-scheduler.mjs check

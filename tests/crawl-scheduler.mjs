@@ -1,9 +1,10 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { due, outputPath, periodStart } from '../scripts/crawl-scheduler.mjs';
 
 const root = process.cwd();
@@ -174,7 +175,8 @@ test('failures and changed manifests do not advance the schedule', () => {
   manifest.frequency = 'Daily';
   writeFileSync(file, JSON.stringify(manifest));
   writeFileSync(path.join(fixture, 'crawler.mjs'), 'process.exit(1);');
-  assert.notEqual(run('collect').status, 0);
+  assert.equal(run('collect').status, 0);
+  assert.notEqual(run('check').status, 0);
   assert.equal(readFileSync(path.join(fixture, '.crawl-schedule.json'), 'utf8'), schedule);
   writeFileSync(path.join(fixture, 'crawler.mjs'), 'console.log("[1]");');
   assert.equal(run('collect').status, 0);
@@ -182,4 +184,68 @@ test('failures and changed manifests do not advance the schedule', () => {
   writeFileSync(file, JSON.stringify(manifest));
   assert.notEqual(run('apply').status, 0);
   assert.equal(readFileSync(path.join(fixture, '.crawl-schedule.json'), 'utf8'), schedule);
+});
+
+test('one failed source does not block successful sources and remains due', () => {
+  rmSync(path.join(fixture, 'crawlers'), { recursive: true, force: true });
+  mkdirSync(path.join(fixture, 'crawlers'));
+  writeFileSync(path.join(fixture, 'good.mjs'), 'console.log("[{\\"ok\\":true}]");');
+  const good = { source: 'https://good.example/page', frequency: 'Daily', script: 'good.mjs' };
+  const bad = { source: 'https://bad.example/page', frequency: 'Daily', script: 'missing.mjs' };
+  writeFileSync(path.join(fixture, 'crawlers/good.json'), JSON.stringify(good));
+  writeFileSync(path.join(fixture, 'crawlers/bad.json'), JSON.stringify(bad));
+  const strict = () => spawnSync(process.execPath, ['--input-type=module', '-e',
+    `import { loadManifests } from ${JSON.stringify(pathToFileURL(scheduler).href)}; loadManifests();`,
+  ], { cwd: fixture, encoding: 'utf8' });
+  assert.notEqual(strict().status, 0);
+  writeFileSync(path.join(fixture, 'crawlers/bad.json'), JSON.stringify({ ...bad, script: '../outside.mjs' }));
+  assert.notEqual(strict().status, 0);
+  writeFileSync(path.join(fixture, 'crawlers/bad.json'), JSON.stringify(bad));
+  assert.equal(run('collect').status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(fixture, '.crawl-state.json'))).map(entry => entry.id), ['good.json']);
+  assert.equal(run('apply').status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(fixture, outputPath(good.source)))), [{ ok: true }]);
+  const schedule = JSON.parse(readFileSync(path.join(fixture, '.crawl-schedule.json')));
+  assert.ok(schedule.manifests['good.json']);
+  assert.equal(schedule.manifests['bad.json'], undefined);
+  assert.notEqual(run('check').status, 0);
+  writeFileSync(path.join(fixture, 'missing.mjs'), 'console.log("[2]");');
+  assert.equal(strict().status, 0);
+  assert.equal(run('collect').status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(fixture, '.crawl-state.json'))).map(entry => entry.id), ['bad.json']);
+  assert.equal(run('apply').status, 0);
+  assert.equal(run('check').status, 0);
+});
+
+test('browser installation selects only due manifests and isolates installation failures', () => {
+  rmSync(path.join(fixture, 'crawlers'), { recursive: true, force: true });
+  mkdirSync(path.join(fixture, 'crawlers'));
+  const chrome = { source: 'https://chrome.example/page', frequency: 'Daily', script: 'good.mjs', browser: 'chromium' };
+  const firefox = { source: 'https://firefox.example/page', frequency: 'Daily', script: 'good.mjs', browser: 'firefox' };
+  writeFileSync(path.join(fixture, 'crawlers/chrome.json'), JSON.stringify(chrome));
+  writeFileSync(path.join(fixture, 'crawlers/firefox.json'), JSON.stringify(firefox));
+  assert.equal(run('collect', { CRAWL_MANUAL: 'true' }).status, 0);
+  assert.equal(run('apply').status, 0);
+  const statePath = path.join(fixture, '.crawl-schedule.json');
+  const schedule = JSON.parse(readFileSync(statePath));
+  schedule.manifests['firefox.json'].period = '2000-01-01T00:00:00.000Z';
+  writeFileSync(statePath, JSON.stringify(schedule));
+  const bin = path.join(fixture, 'bin');
+  mkdirSync(bin);
+  const npm = path.join(bin, 'npm');
+  writeFileSync(npm, '#!/usr/bin/env node\nrequire("fs").appendFileSync("browser-invocations", process.argv.at(-1) + "\\n"); if (process.argv.at(-1) === "firefox") process.exit(1);\n');
+  chmodSync(npm, 0o755);
+  const env = { PATH: `${bin}:${process.env.PATH}` };
+  assert.equal(run('browsers', env).status, 0);
+  assert.equal(readFileSync(path.join(fixture, 'browser-invocations'), 'utf8'), 'firefox\n');
+  assert.equal(run('collect', env).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(fixture, '.crawl-state.json'))), []);
+  assert.notEqual(run('check').status, 0);
+  rmSync(path.join(fixture, 'browser-invocations'));
+  assert.equal(run('browsers', { ...env, CRAWL_MANUAL: 'true' }).status, 0);
+  assert.equal(readFileSync(path.join(fixture, 'browser-invocations'), 'utf8'), 'chromium\nfirefox\n');
+  assert.equal(run('collect', { ...env, CRAWL_MANUAL: 'true' }).status, 0);
+  assert.deepEqual(JSON.parse(readFileSync(path.join(fixture, '.crawl-state.json'))).map(entry => entry.id), ['chrome.json']);
+  assert.equal(run('apply').status, 0);
+  assert.notEqual(run('check').status, 0);
 });

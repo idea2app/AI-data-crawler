@@ -9,6 +9,8 @@ const stateFile = '.crawl-state.json';
 const outputFile = '.crawl-output-files';
 const scheduleFile = '.crawl-schedule.json';
 const notifyFile = '.crawl-notify.json';
+const errorsFile = '.crawl-errors.json';
+const browserErrorsFile = '.crawl-browser-errors.json';
 const frequencies = new Set(['Hourly', 'Daily', 'Weekly', 'Monthly']);
 
 export function periodStart(frequency, date) {
@@ -90,7 +92,7 @@ function scriptPath(script) {
   return resolved;
 }
 
-export function loadManifests(date = new Date(), manual = false, schedule = readSchedule()) {
+export function loadManifests(date = new Date(), manual = false, schedule = readSchedule(), { strictScripts = true } = {}) {
   let names;
   try {
     noSymlinks('crawlers');
@@ -104,7 +106,7 @@ export function loadManifests(date = new Date(), manual = false, schedule = read
     noSymlinks(`crawlers/${name}`);
     const manifest = JSON.parse(readFileSync(`crawlers/${name}`, 'utf8'));
     const output = outputPath(manifest.source);
-    scriptPath(manifest.script);
+    if (strictScripts) scriptPath(manifest.script);
     for (const [other, otherName] of seen) {
       if (output === other || output.startsWith(`${other}/`) || other.startsWith(`${output}/`)) throw new Error(`Output collision: ${otherName} and ${name}`);
     }
@@ -126,22 +128,37 @@ function childEnv() {
   return env;
 }
 
-function collect(manual) {
-  const selected = loadManifests(new Date(), manual).filter(manifest => manifest.selected);
+function collect(manual, date) {
+  const selected = loadManifests(date, manual, undefined, { strictScripts: false }).filter(manifest => manifest.selected);
   if (manual && selected.length === 0) throw new Error('Manual run has no crawler manifests');
-  const entries = selected.map(manifest => {
-    const child = spawnSync(process.execPath, [scriptPath(manifest.script)], {
-      cwd: root, env: childEnv(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
-    });
-    if (child.error || child.status !== 0) throw new Error(`Crawler failed: ${manifest.script}`);
-    let records;
-    try { records = JSON.parse(child.stdout); } catch { throw new Error(`Crawler returned invalid JSON: ${manifest.script}`); }
-    if (!Array.isArray(records)) throw new Error(`Crawler must return a JSON array: ${manifest.script}`);
-    return { id: manifest.id, signature: manifest.signature, period: manifest.period, manual, source: manifest.source, output: manifest.output, records };
-  });
+  let browserErrors = [];
+  noSymlinks(browserErrorsFile, true);
+  try { browserErrors = JSON.parse(readFileSync(browserErrorsFile, 'utf8')); } catch (error) {
+    if (error.code !== 'ENOENT') throw new Error('Invalid browser installation state');
+  }
+  if (!Array.isArray(browserErrors) || browserErrors.some(browser => !['chromium', 'firefox', 'webkit'].includes(browser))) throw new Error('Invalid browser installation state');
+  const entries = [];
+  const errors = [];
+  for (const manifest of selected) {
+    try {
+      if (browserErrors.includes(manifest.browser)) throw new Error('Browser installation failed');
+      const child = spawnSync(process.execPath, [scriptPath(manifest.script)], {
+        cwd: root, env: childEnv(), encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+      });
+      if (child.error || child.status !== 0) throw new Error('Crawler process failed');
+      let records;
+      try { records = JSON.parse(child.stdout); } catch { throw new Error('Crawler returned invalid JSON'); }
+      if (!Array.isArray(records)) throw new Error('Crawler must return a JSON array');
+      entries.push({ id: manifest.id, signature: manifest.signature, period: manifest.period, manual, source: manifest.source, output: manifest.output, records });
+    } catch (error) {
+      errors.push({ id: manifest.id, error: error.message });
+    }
+  }
   noSymlinks(stateFile, true);
   writeFileSync(stateFile, JSON.stringify(entries));
-  console.log(`Collected ${entries.length} sources`);
+  noSymlinks(errorsFile, true);
+  writeFileSync(errorsFile, JSON.stringify(errors));
+  console.log(`Collected ${entries.length} sources; ${errors.length} failed`);
 }
 
 function readState() {
@@ -185,7 +202,7 @@ function validateDataDirectory(dir) {
 function apply() {
   const collected = readState();
   const schedule = readSchedule();
-  const manifests = loadManifests(new Date(), true, schedule);
+  const manifests = loadManifests(new Date(), true, schedule, { strictScripts: false });
   for (const entry of collected) {
     const current = manifests.find(manifest => manifest.id === entry.id);
     if (!current || current.signature !== entry.signature || current.output !== entry.output) throw new Error(`Manifest changed after collection: ${entry.id}`);
@@ -250,23 +267,43 @@ async function notify() {
   }
 }
 
-function browsers(manual) {
-  const manifests = loadManifests(new Date(), true);
-  if (manual && manifests.length === 0) throw new Error('Manual run has no crawler manifests');
-  const browsers = [...new Set(manifests.map(manifest => manifest.browser).filter(Boolean))];
-  if (browsers.length) {
-    execFileSync('npm', ['exec', '--no', '--', 'playwright', 'install', '--with-deps', ...browsers], { stdio: 'inherit', env: childEnv() });
+function browsers(manual, date) {
+  const selected = loadManifests(date, manual, undefined, { strictScripts: false }).filter(manifest => manifest.selected);
+  if (manual && selected.length === 0) throw new Error('Manual run has no crawler manifests');
+  const selectedBrowsers = [...new Set(selected.map(manifest => manifest.browser).filter(Boolean))];
+  const failed = [];
+  for (const browser of selectedBrowsers) {
+    try {
+      execFileSync('npm', ['exec', '--no', '--', 'playwright', 'install', '--with-deps', browser], { stdio: 'inherit', env: childEnv() });
+    } catch {
+      failed.push(browser);
+    }
+  }
+  noSymlinks(browserErrorsFile, true);
+  writeFileSync(browserErrorsFile, JSON.stringify(failed));
+}
+
+function checkErrors() {
+  noSymlinks(errorsFile);
+  const errors = JSON.parse(readFileSync(errorsFile, 'utf8'));
+  if (!Array.isArray(errors)) throw new Error('Invalid crawler error state');
+  if (errors.length) {
+    for (const error of errors) console.error(`Crawler ${JSON.stringify(error.id)}: ${error.error}`);
+    throw new Error(`${errors.length} crawler(s) failed`);
   }
 }
 
 async function main() {
   const manual = process.env.CRAWL_MANUAL === 'true';
+  const date = process.env.CRAWL_TIME ? new Date(process.env.CRAWL_TIME) : new Date();
+  if (!Number.isFinite(date.getTime())) throw new Error('Invalid crawl time');
   switch (process.argv[2]) {
-    case 'browsers': browsers(manual); break;
-    case 'collect': collect(manual); break;
+    case 'browsers': browsers(manual, date); break;
+    case 'collect': collect(manual, date); break;
     case 'apply': apply(); break;
     case 'notify': await notify(); break;
-    default: throw new Error('Expected browsers, collect, apply, or notify');
+    case 'check': checkErrors(); break;
+    default: throw new Error('Expected browsers, collect, apply, notify, or check');
   }
 }
 
