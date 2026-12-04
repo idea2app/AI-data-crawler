@@ -1,5 +1,6 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { outputPath } from './crawl-scheduler.mjs';
 
 export const engines = ['Copilot', 'OpenAI Codex', 'Gemini CLI', 'Claude Code', 'Qoder CLI', 'Kimi CLI', 'Kilo CLI'];
 export const frequencies = ['Hourly', 'Daily', 'Weekly', 'Monthly'];
@@ -23,7 +24,7 @@ export async function api(path, { method = 'GET', body, retries = 3 } = {}) {
     try {
       response = await fetch(`${base}${path}`, {
         method,
-        headers: { authorization: `****** accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+        headers: { authorization: ['Bearer', process.env.GH_TOKEN].join(' '), accept: 'application/vnd.github+json', 'x-github-api-version': '2022-11-28', ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
         body: body === undefined ? undefined : JSON.stringify(body),
       });
     } catch (error) {
@@ -53,7 +54,7 @@ export async function pages(path) {
 }
 
 export function safeTitle(title) {
-  return title.normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60).replace(/-+$/g, '') || 'request';
+  return [...title.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '')].slice(0, 60).join('').replace(/-+$/g, '') || 'request';
 }
 
 export function parseFields(body) {
@@ -71,14 +72,18 @@ export function parseFields(body) {
 export function validateSources(sources) {
   if (!Array.isArray(sources) || !sources.length) throw new Error('Discovery returned no sources');
   const seen = new Set();
+  const outputs = new Set();
   return sources.map(source => {
     if (typeof source?.name !== 'string' || !source.name.trim() || typeof source.url !== 'string') throw new Error('Invalid source');
     let url;
     try { url = new URL(source.url); } catch { throw new Error('Invalid source URL'); }
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('Invalid source URL');
-    url.hash = '';
-    const normalized = url.href;
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || [...url.searchParams.keys()].some(key => /token|secret|password|credential|api.?key|signature|auth/i.test(key))) throw new Error('Source URL must be HTTP(S), without credentials');
+    outputPath(source.url);
+    const normalized = source.url;
     if (seen.has(normalized)) throw new Error(`Duplicate source URL: ${normalized}`);
+    const output = outputPath(normalized);
+    if ([...outputs].some(other => other === output || other.startsWith(output + '/') || output.startsWith(other + '/'))) throw new Error(`Source output collision: ${output}`);
+    outputs.add(output);
     seen.add(normalized);
     return { name: source.name.trim(), url: normalized };
   });

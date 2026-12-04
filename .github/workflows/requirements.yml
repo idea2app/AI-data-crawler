@@ -1,0 +1,46 @@
+name: Discover requirement sources
+on:
+  issues:
+    types: [opened, labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Open requirement issue number
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: requirement-discovery-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: false
+jobs:
+  discover:
+    if: github.event_name == 'workflow_dispatch' || (contains(github.event.issue.labels.*.name, 'documentation') && (github.event.action == 'opened' || github.event.label.name == 'documentation'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Expose pipx executables
+        run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Install selected CLI
+        run: node scripts/ai-install.mjs requirements
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          GH_TOKEN: ${{ secrets.AUTOMATION_TOKEN }}
+      - name: Discover and create PR
+        run: node scripts/requirements-discover.mjs
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          GH_TOKEN: ${{ secrets.AUTOMATION_TOKEN }}
+          COPILOT_TOKEN: ${{ secrets.COPILOT_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          QODER_PERSONAL_ACCESS_TOKEN: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
+          MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
+          KILO_CONFIG_CONTENT: ${{ secrets.KILO_CONFIG_CONTENT }}

@@ -1,0 +1,83 @@
+name: Recurring crawls
+
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: recurring-crawls
+  cancel-in-progress: false
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install crawler dependencies
+        run: |
+          if [ -f package.json ] || [ -f package-lock.json ]; then
+            test -f package.json && test -f package-lock.json || {
+              echo "Both package.json and package-lock.json are required" >&2
+              exit 1
+            }
+            npm ci
+          fi
+      - name: Install selected browsers
+        env:
+          CRAWL_MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: node scripts/crawl-scheduler.mjs browsers
+      - name: Collect
+        env:
+          CRAWL_MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+        run: node scripts/crawl-scheduler.mjs collect
+      - name: Append and push
+        id: push
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_PUSH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git check-ref-format --branch "$DEFAULT_BRANCH" >/dev/null
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_PUSH_TOKEN" | base64 -w0)"
+          unset GH_PUSH_TOKEN
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3 4 5; do
+            git fetch --no-tags origin "refs/heads/$DEFAULT_BRANCH:refs/remotes/origin/$DEFAULT_BRANCH"
+            git reset --hard "refs/remotes/origin/$DEFAULT_BRANCH"
+            node scripts/crawl-scheduler.mjs apply
+            while IFS= read -r file; do
+              git add -f -- "$file"
+            done < .crawl-output-files
+            if git diff --cached --quiet; then
+              echo "pushed=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            git commit -m 'Append scheduled crawl data'
+            if git push origin "HEAD:refs/heads/$DEFAULT_BRANCH"; then
+              echo "pushed=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Push failed; refreshing and reapplying data (attempt $attempt)" >&2
+          done
+          echo "Unable to push crawl data after five attempts" >&2
+          exit 1
+      - name: Send webhooks
+        if: steps.push.outputs.pushed == 'true'
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+        run: node scripts/crawl-scheduler.mjs notify

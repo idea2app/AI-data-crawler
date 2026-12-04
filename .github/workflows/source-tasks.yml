@@ -1,0 +1,28 @@
+name: Create source sub-issues
+on:
+  issues:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Completed requirement issue number
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: source-tasks-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: false
+jobs:
+  create:
+    if: github.event_name == 'workflow_dispatch' || (github.event.issue.state_reason == 'completed' && contains(github.event.issue.labels.*.name, 'documentation'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: node scripts/source-tasks-create.mjs
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          GH_TOKEN: ${{ secrets.AUTOMATION_TOKEN }}
