@@ -1,2 +1,14 @@
 # AI-data-crawler
-Data Crawler scaffold based on TypeScript, LLM &amp; GitHub.
+
+通过 GitHub Issues、AI agent 和 GitHub Actions，将数据爬取需求转化为可审查的爬虫。
+
+## 使用流程
+
+1. 在 Issues 中选择数据爬取需求模板，填写内容领域、时间跨度、地域范围、预设源站、数据字段、更新频率和 AI agent。
+2. 需求分析工作流查找并验证源站，提交需求文档及源站清单 PR。审阅并合并后，需求 issue 关闭，工作流为各源站创建子 issue。
+3. 所选 agent 分析页面渲染方式和可用 API，选择 JSDOM、Playwright 或 KoAJAX，实现基于 `mobx-restful-migrator` 的爬虫及 10 条样例数据，提交 PR 审核。
+4. 爬虫合并后按需求中的频率定时运行，数据追加至源站域名和页面路径对应的 YAML 文件。仓库可在后台配置 webhook，接收包含源站信息和新增数据的通知，无需在 issue 中填写。
+
+## 风险提示
+
+AI agent 会读取需求、源站页面及其内容并运行命令。恶意或错误内容可能影响生成结果、触发提示词注入或泄露 agent 能访问的凭据；合并前请审阅源站、代码和数据。请仅配置必要的最小权限凭据，保护 webhook 和 AI 服务密钥，并自行评估数据采集的授权、隐私和网站使用条款。
