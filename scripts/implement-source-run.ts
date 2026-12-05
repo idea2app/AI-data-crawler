@@ -1,5 +1,6 @@
-import { appendFile, copyFile } from 'node:fs/promises';
+import { appendFile, copyFile, writeFile } from 'node:fs/promises';
 import { $, argv } from 'zx';
+import { stringify } from 'yaml';
 import { outputPath } from './crawl-scheduler.lib.ts';
 import { runAgent } from './ai-runner.ts';
 import { api, repoPath } from './ai-common.ts';
@@ -9,6 +10,8 @@ import { resolveTask, validateChanges, validateCrawler } from './implement-sourc
 const { id, parent, data, source, info } = await resolveTask(argv['issue-number'], String(argv.repo || ''));
 if (argv.inspect) {
   if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `sample=${outputPath(source.url)}\n`);
+} else if (argv['sample-plan']) {
+  await writeFile(String(argv['sample-plan']), stringify({ source: source.url, frequency: data.frequency }), { flag: 'wx' });
 } else if (argv['select-engine']) {
   const repo = String(argv.repo || '');
   const owner = repo.split('/')[0];

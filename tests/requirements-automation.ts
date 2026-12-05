@@ -104,10 +104,66 @@ test('workflow contract uses parser action, latest runtime and isolated native s
   assert.equal(JSON.stringify(cliSample.env).includes('secrets.'), false);
   assert.deepEqual(implementation.on.pull_request_target.types, ['opened', 'ready_for_review', 'synchronize']);
   assert.ok(implementation.jobs['native-sample'].steps.every((step: any) => !JSON.stringify(step).includes('secrets.')));
+  for (const name of ['native-identify', 'native-sample', 'native-commit'])
+    assert.ok(implementation.jobs[name].steps.filter((step: any) => step.uses?.startsWith('actions/checkout@'))
+      .every((step: any) => step.with.ref === '${{ github.event.repository.default_branch }}'));
   const nativeSample = implementation.jobs['native-sample'].steps.find((step: any) => step.id === 'sample');
-  assert.match(nativeSample.run, /--replace-existing/);
-  assert.doesNotMatch(nativeSample.run, /--skip-existing/);
-  assert.ok(implementation.jobs['native-commit'].steps.some((step: any) => step.uses === 'stefanzweifel/git-auto-commit-action@v7.2.1'));
+  assert.match(nativeSample.run, /implement-source-run\.container\.ts/);
+  assert.ok(implementation.jobs['native-commit'].steps.some((step: any) => step.name === 'Commit sample to unchanged PR head' && step.uses === 'actions/github-script@v9.0.0'));
+});
+
+test('isolated container restricts mounts, network and process privileges', async () => {
+  const container = await readFile('scripts/implement-source-run.container.ts', 'utf8');
+  for (const flag of ['--read-only', '--cap-drop', 'ALL', 'no-new-privileges', '--user', '--pids-limit', '--memory', '--cpus', 'disable_ipv6=1'])
+    assert.ok(container.includes(flag), flag);
+  assert.match(container, /rule\('INPUT', \['-i', bridge, '-j', 'DROP'\]\)/);
+  assert.match(container, /rule\('DOCKER-USER'/);
+  assert.doesNotMatch(container, /docker\.sock|--privileged|--network['", ]+host/);
+  assert.match(container, /bytes > 1_000_000/);
+});
+
+test('source archive extraction rejects traversal, links, special files and oversized entries', async () => {
+  const { randomUUID } = await import('node:crypto');
+  const { unlink } = await import('node:fs/promises');
+  const { execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const run = promisify(execFile);
+  const suffix = randomUUID();
+  const archive = `tests/requirements-automation-${suffix}.tar.gz`;
+  const filename = `requirements-automation-${suffix}.yml`;
+  const extracted = `tests/${filename}`;
+  const program = `
+import gzip, io, sys, tarfile
+name, output, kind = sys.argv[1:]
+info = tarfile.TarInfo('root/' + name)
+data = b'- ok\\n'
+if kind == 'traversal': info.name = 'root/../../outside.yml'
+if kind == 'symlink': info.type = tarfile.SYMTYPE; info.linkname = '../../outside'
+if kind == 'hardlink': info.type = tarfile.LNKTYPE; info.linkname = '../../outside'
+if kind == 'special': info.type = tarfile.FIFOTYPE
+if kind == 'oversized':
+    info.size = 536870913
+    with gzip.open(output, 'wb') as stream: stream.write(info.tobuf() + bytes(1024))
+else:
+    if kind == 'valid': info.size = len(data)
+    with tarfile.open(output, 'w:gz') as stream:
+        stream.addfile(info, io.BytesIO(data) if kind == 'valid' else None)
+`;
+  try {
+    for (const kind of ['valid', 'traversal', 'symlink', 'hardlink', 'special', 'oversized']) {
+      await run('python3', ['-c', program, filename, archive, kind]);
+      const extract = run(process.execPath, ['scripts/implement-source-run.extract.ts', '--archive', archive, '--destination', 'tests']);
+      if (kind === 'valid') {
+        await extract;
+        assert.deepEqual(parse(await readFile(extracted, 'utf8')), ['ok']);
+        await unlink(extracted);
+      } else await assert.rejects(extract);
+      await unlink(archive);
+    }
+  } finally {
+    await unlink(archive).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
+    await unlink(extracted).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error; });
+  }
 });
 
 test('only an authenticated automation commit changing the expected sample avoids a rerun', async () => {
@@ -141,6 +197,49 @@ test('only an authenticated automation commit changing the expected sample avoid
   assert.equal(await check({ ...base, files: [{ filename: 'example.com/other.yml', status: 'modified' }] }), false);
   assert.equal(await check({ ...base, files: [{ filename: expected, status: 'removed' }] }), false);
   assert.equal(await check({ ...base, parents: [{ sha: 'one' }, { sha: 'two' }] }), false);
+});
+
+test('sample commit refuses stale heads and symlinks before updating a ref', async () => {
+  const workflow = parse(await readFile('.github/workflows/implement-source.yml', 'utf8'));
+  const step = workflow.jobs['native-commit'].steps.find((item: any) => item.name === 'Commit sample to unchanged PR head');
+  const sample = 'example.com/data.yml';
+  const script = step.with.script.replace('${{ toJSON(needs.native-identify.outputs.sample) }}', JSON.stringify(sample));
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  const run = new AsyncFunction('github', 'context', 'require', script);
+  const check = async ({ sha = 'head', tree = [], truncated = false, existing = '' }: any = {}) => {
+    let updated = false, blobCreated = false;
+    const github = { rest: {
+      pulls: { get: async () => ({ data: { state: 'open', head: { sha, ref: 'copilot/branch', repo: { full_name: 'owner/repo' } } } }) },
+      git: {
+        getRef: async () => ({ data: { object: { sha: 'head' } } }),
+        getCommit: async () => ({ data: { tree: { sha: 'base-tree' } } }),
+        getTree: async () => ({ data: { tree: [...tree, ...(existing ? [{ path: sample, type: 'blob', mode: '100644', sha: existing }] : [])], truncated } }),
+        createBlob: async () => { blobCreated = true; return { data: { sha: 'sample-blob' } }; },
+        createTree: async () => ({ data: { sha: 'new-tree' } }),
+        createCommit: async () => ({ data: { sha: 'new-head' } }),
+        updateRef: async (args: any) => { assert.equal(args.force, false); updated = true; },
+      },
+    } };
+    const context = { repo: { owner: 'owner', repo: 'repo' }, payload: { pull_request: { number: 7, head: { sha: 'head' } } } };
+    const invoke = () => run(github, context, () => ({ readFile: async () => '- ok\n' }));
+    return { invoke, outcome: () => ({ updated, blobCreated }) };
+  };
+  let state = await check();
+  await state.invoke();
+  assert.deepEqual(state.outcome(), { updated: true, blobCreated: true });
+  state = await check({ existing: 'sample-blob' });
+  await state.invoke();
+  assert.equal(state.outcome().updated, false);
+  for (const unsafe of [
+    { sha: 'other' },
+    { truncated: true },
+    { tree: [{ path: 'example.com', type: 'blob', mode: '120000' }] },
+    { tree: [{ path: sample, type: 'blob', mode: '120000' }] },
+  ]) {
+    state = await check(unsafe);
+    await assert.rejects(state.invoke());
+    assert.deepEqual(state.outcome(), { updated: false, blobCreated: false });
+  }
 });
 
 test('loads the exact merged requirement and validates source task attachment', async () => {

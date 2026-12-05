@@ -64,7 +64,7 @@ export async function writeSample(sample: string, rows: unknown[], { replace = f
   }
 }
 
-export async function validateCrawler(source: string, frequency: string, { replace = false } = {}) {
+export async function validateCrawler(source: string, frequency: string, { replace = false, installBrowserDeps = true } = {}) {
   const manifests = (await loadManifests(new Date(), true, undefined, { strictScripts: false })).filter(manifest => manifest.source === source);
   if (manifests.length !== 1) throw new Error('Expected exactly one manifest for this source');
   const manifest = manifests[0];
@@ -75,7 +75,10 @@ export async function validateCrawler(source: string, frequency: string, { repla
   await readFile('pnpm-lock.yaml');
   const env = childEnv();
   await $({ env })`pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false`;
-  if (manifest.browser) await $({ env })`pnpm exec playwright install --with-deps ${manifest.browser}`;
+  if (manifest.browser) {
+    if (installBrowserDeps) await $({ env })`pnpm exec playwright install --with-deps ${manifest.browser}`;
+    else await $({ env })`pnpm exec playwright install ${manifest.browser}`;
+  }
   const { stdout } = await $({ env, quiet: true, timeout: '3m' })`node ${manifest.script} --limit 10`;
   const rows = validateRows(stdout);
   const sample = outputPath(source);

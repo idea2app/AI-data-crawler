@@ -8,7 +8,7 @@ Turn data collection requests into reviewable crawlers using GitHub Issues, AI a
 
 1. Open a **Data crawling request** issue describing the content domain, geographic scope, desired fields, update frequency, and AI agent. Suggested sources, a text-based time span, and additional details are optional.
 2. The requirement workflow discovers and verifies source websites, then opens a pull request with `document/{issue-title}-{issue-number}/requirements.md` and the adjacent `sources.yml` source list. Review the sources and merge the pull request.
-3. Completing the requirement issue creates a sub-issue for each source. The chosen agent examines the page and available APIs, chooses [JSDOM][5], [Playwright][6], or [KoAJAX][7], and writes a crawler based on [mobx-restful-migrator][8]. The Actions workflow runs the generated crawler with `--limit 10` and saves a sample of 1–10 records; sampling uses a read-only GitHub token and keeps repository and provider secrets separate. For CLI implementations it opens a pull request; for a same-repository Copilot coding agent pull request it samples when a non-draft pull request is opened, marked ready for review, or updated, and a separate job adds the sample.
+3. Completing the requirement issue creates a sub-issue for each source. The chosen agent examines the page and available APIs, chooses [JSDOM][5], [Playwright][6], or [KoAJAX][7], and writes a crawler based on [mobx-restful-migrator][8]. The Actions workflow runs the generated crawler with `--limit 10` and saves a sample of 1–10 records. For CLI implementations it opens a pull request; for a same-repository Copilot coding agent pull request it samples when a non-draft pull request is opened, marked ready for review, or updated, and a separate job adds the sample.
 4. Once merged, registered crawlers run at the requested frequency. Records are deduplicated by structural equality against existing data and within each batch, then stored in YAML files organized by source domain and path. An optional webhook receives the source URL and newly added records.
 
 ## Setup
@@ -58,6 +58,8 @@ Integration with AI providers, GitHub, and source websites requires appropriate 
 ## Security and responsible use
 
 AI agents read issue text and source content and can execute commands. Malicious content can influence generated code through prompt injection or expose credentials available to an agent. Review sources, generated code, and data before merging; grant the minimum practical permissions, protect secrets and webhook endpoints, and assess authorization, privacy, and website terms for each collection.
+
+Native Copilot PR sampling requires an available Docker daemon on the runner. It executes the crawler in a restricted container without direct access to secrets or shared Actions files. Docker containers share the host kernel, so this isolation reduces risk but is not a complete security boundary.
 
 [1]: https://www.typescriptlang.org/
 [2]: https://github.com/google/zx
