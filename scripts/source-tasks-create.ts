@@ -9,6 +9,15 @@ const id = issueNumber(argv['issue-number']);
 const { parent, data } = await mergedRequirement(id, String(argv.repo || ''));
 const tasks = data.sources.map((source: { name: string; url: string }) => {
   const key = createHash('sha256').update(source.url).digest('hex');
-  return { key, title: `Implement source: ${source.name}`.slice(0, 250), body: taskBody({ parent, data, source, key }), source: source.url };
+
+  return {
+    key,
+    title: `Implement source: ${source.name.replace(/[\r\n]/g, ' ')}`.slice(0, 250),
+    body: taskBody({ parent, data, source, key }),
+    source: source.url,
+  };
 });
-await writeFile(String(argv.output || '.source-tasks.yml'), stringify({ parent: id, engine: data.engine, tasks }));
+await writeFile(
+  String(argv.output || '.source-tasks.yml'),
+  stringify({ parent: id, engine: data.engine, tasks }),
+);

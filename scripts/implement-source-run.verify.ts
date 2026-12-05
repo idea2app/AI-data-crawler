@@ -6,7 +6,7 @@ import { resolveTask, validateRows, writeSample } from './implement-source-run.l
 const { source } = await resolveTask(argv['issue-number'], String(argv.repo || ''));
 const artifact = String(argv.artifact || '');
 const stat = await lstat(artifact);
-if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 10_000_000) throw new Error('Invalid sample artifact');
+if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Invalid sample artifact');
 const rows = validateRows(await readFile(artifact, 'utf8'));
 process.chdir(String(argv.work || ''));
 const sample = outputPath(source.url);

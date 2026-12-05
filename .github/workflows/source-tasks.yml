@@ -8,16 +8,29 @@ on:
         description: Completed requirement issue number
         required: true
         type: string
+      offset:
+        description: Source task batch offset (used for continuation)
+        default: '0'
+        type: string
+      routed:
+        description: Previously routed source count (used for continuation)
+        default: '0'
+        type: string
 permissions:
   contents: read
 concurrency:
-  group: source-tasks-${{ github.event.issue.number || inputs.issue_number }}
+  group: source-tasks-${{ github.event.issue.number || inputs.issue_number }}-${{ inputs.offset || '0' }}
   cancel-in-progress: false
 jobs:
-  create:
+  plan:
     if: github.event_name == 'workflow_dispatch' || (github.event.issue.state_reason == 'completed' && contains(github.event.issue.labels.*.name, 'documentation'))
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+      next: ${{ steps.plan.outputs.next }}
+      parent: ${{ steps.plan.outputs.parent }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -27,66 +40,160 @@ jobs:
           node-version: 26
       - uses: pnpm/action-setup@v6.1.1
         with:
-          version: 12.26.0
+          version: 12
       - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
-      - run: >-
+      - name: Build source task plan
+        run: >-
           pnpm exec zx scripts/source-tasks-create.ts
-          --issue-number "$(node -e 'const e=JSON.parse(require("node:fs").readFileSync(process.env.GITHUB_EVENT_PATH,"utf8"));const n=String(e.issue?.number ?? e.inputs?.issue_number ?? "");if(!/^[1-9][0-9]*$/.test(n)||!Number.isSafeInteger(Number(n)))throw Error("Invalid issue number");console.log(n)')"
-          --repo ${{ github.repository }}
+          --issue-number "$ISSUE_NUMBER" --repo "$REPOSITORY"
+          --output source-tasks.yml
         env:
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
-      - name: Create, attach, and route source issues
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: source-task-plan
+          path: source-tasks.yml
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+      - id: plan
         uses: actions/github-script@v9.0.0
         env:
+          OFFSET: ${{ inputs.offset || '0' }}
+        with:
+          github-token: ${{ secrets.GH_TOKEN }}
+          script: |
+            const { readFile } = require('node:fs/promises');
+            const { parse } = require('yaml');
+            const { planSourceTasks } = require('./.github/scripts/source-tasks.ts');
+            await planSourceTasks({ github, context, core }, parse(await readFile('source-tasks.yml', 'utf8')), process.env.OFFSET);
+  create:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: source-task-plan
+      - name: Prepare source task
+        id: task
+        continue-on-error: true
+        run: >-
+          pnpm exec zx scripts/source-tasks-extract.ts
+          --plan source-tasks.yml --key "$TASK_KEY" --output .source-task.md
+        env:
+          TASK_KEY: ${{ matrix.key }}
+      - name: Check parent capacity
+        id: capacity
+        if: steps.task.outcome == 'success' && !matrix.duplicate && matrix.issue == ''
+        continue-on-error: true
+        uses: actions/github-script@v9.0.0
+        env:
+          PARENT: ${{ needs.plan.outputs.parent }}
+        with:
+          github-token: ${{ secrets.GH_TOKEN }}
+          script: |
+            const { checkSourceCapacity } = require('./.github/scripts/source-tasks.ts');
+            await checkSourceCapacity({ github, context, core }, Number(process.env.PARENT));
+      - name: Create source issue
+        id: issue
+        if: steps.task.outcome == 'success' && !matrix.duplicate && matrix.issue == '' && steps.capacity.outputs.available == 'true'
+        continue-on-error: true
+        uses: peter-evans/create-issue-from-file@v6.0.0
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+          title: ${{ fromJSON(steps.task.outputs.task).title }}
+          content-filepath: .source-task.md
+      - name: Attach and route source issue
+        id: route
+        if: steps.task.outcome == 'success' && !matrix.duplicate && (matrix.issue != '' || (steps.issue.outcome == 'success' && steps.issue.outputs.issue-number != ''))
+        continue-on-error: true
+        uses: actions/github-script@v9.0.0
+        env:
+          TASK_JSON: ${{ steps.task.outputs.task }}
+          ISSUE_NUMBER: ${{ matrix.issue || steps.issue.outputs.issue-number }}
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
         with:
           github-token: ${{ secrets.GH_TOKEN }}
           script: |
-            const { readFile, unlink } = require('node:fs/promises');
-            const { parse } = require('yaml');
-            const { promisify } = require('node:util');
-            const execFile = promisify(require('node:child_process').execFile);
-            const plan = parse(await readFile('.source-tasks.yml', 'utf8'));
-            const { owner, repo } = context.repo;
-            const actor = (await github.rest.users.getAuthenticated()).data.login;
-            const allIssues = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'all', per_page: 100 });
-            let attached = await github.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/sub_issues', { owner, repo, issue_number: plan.parent, per_page: 100 });
-            let routed = 0;
-            for (const task of plan.tasks) {
-              try {
-                const marker = task.body.split('\n')[0];
-                const matches = allIssues.filter(issue => !issue.pull_request && issue.user?.login === actor && issue.body?.includes(marker));
-                if (matches.length > 1) throw new Error('Duplicate source issues');
-                const child = matches[0] || (await github.rest.issues.create({ owner, repo, title: task.title, body: task.body })).data;
-                if (!matches.length) allIssues.push(child);
-                if (!attached.some(issue => issue.id === child.id)) {
-                  try {
-                    await github.request('POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues', { owner, repo, issue_number: plan.parent, sub_issue_id: child.id });
-                  } catch (error) {
-                    attached = await github.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/sub_issues', { owner, repo, issue_number: plan.parent, per_page: 100 });
-                    if (!attached.some(issue => issue.id === child.id)) throw error;
-                  }
-                  attached.push(child);
-                }
-                if (child.state !== 'open') { routed++; continue; }
-                const dispatchMarker = '<!-- source-implementation-dispatched -->';
-                const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: child.number, per_page: 100 });
-                if (comments.some(comment => comment.user?.login === actor && comment.body === dispatchMarker)) { routed++; continue; }
-                if (plan.engine === 'Copilot') {
-                  if (child.assignees?.some(assignee => /^copilot-swe-agent(?:\[bot\])?$/i.test(assignee.login))) { routed++; continue; }
-                  try {
-                    await execFile('gh', ['issue', 'edit', String(child.number), '--repo', `${owner}/${repo}`, '--add-assignee', '@copilot']);
-                    routed++; continue;
-                  } catch (error) {
-                    core.warning(`Native Copilot assignment failed for #${child.number}; dispatching CLI fallback: ${error.message}`);
-                  }
-                }
-                await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: 'implement-source.yml', ref: context.payload.repository.default_branch, inputs: { issue_number: String(child.number) } });
-                await github.rest.issues.createComment({ owner, repo, issue_number: child.number, body: dispatchMarker });
-                routed++;
-              } catch (error) {
-                core.warning(`Skipping ${task.source}: ${error.message}`);
-              }
-            }
-            await unlink('.source-tasks.yml');
-            if (!routed) core.setFailed('No source issues could be routed');
+            const { routeSourceIssue } = require('./.github/scripts/source-tasks.ts');
+            await routeSourceIssue({ github, context, core }, JSON.parse(process.env.TASK_JSON), Number(process.env.ISSUE_NUMBER));
+      - name: Record routing result
+        if: always()
+        run: printf '%s\n' "$STATUS" > "$RUNNER_TEMP/$TASK_KEY.txt"
+        env:
+          TASK_KEY: ${{ matrix.key }}
+          STATUS: ${{ matrix.duplicate && 'duplicate' || steps.capacity.outcome == 'failure' && 'capacity check failed' || steps.capacity.outputs.available == 'false' && 'parent sub-issue limit reached' || steps.route.outcome }}
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: source-route-${{ matrix.key }}
+          path: ${{ runner.temp }}/${{ matrix.key }}.txt
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+  report:
+    needs: [plan, create]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      routed: ${{ steps.report.outputs.routed }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: source-route-*
+          path: source-results
+          merge-multiple: true
+      - id: report
+        run: >-
+          pnpm exec zx scripts/source-tasks-report.ts
+          --directory source-results --expected "$EXPECTED"
+          --previous "$PREVIOUS" --has-next "$HAS_NEXT"
+        env:
+          EXPECTED: ${{ needs.plan.outputs.count }}
+          PREVIOUS: ${{ inputs.routed || '0' }}
+          HAS_NEXT: ${{ needs.plan.outputs.next != '' }}
+  continue:
+    needs: [plan, create, report]
+    if: always() && needs.report.result == 'success' && needs.plan.outputs.next != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9.0.0
+        env:
+          ISSUE_NUMBER: ${{ needs.plan.outputs.parent }}
+          OFFSET: ${{ needs.plan.outputs.next }}
+          ROUTED: ${{ needs.report.outputs.routed }}
+        with:
+          github-token: ${{ secrets.GH_TOKEN }}
+          script: |
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo, workflow_id: 'source-tasks.yml',
+              ref: context.payload.repository.default_branch,
+              inputs: { issue_number: process.env.ISSUE_NUMBER, offset: process.env.OFFSET, routed: process.env.ROUTED }
+            });

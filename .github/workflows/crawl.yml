@@ -25,6 +25,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: node
@@ -71,41 +73,11 @@ jobs:
         continue-on-error: true
         uses: stefanzweifel/git-auto-commit-action@v7.2.1
         with: *push-options
-      - name: Reapply after push conflict (3)
-        id: prepare3
-        if: steps.push2.outcome == 'failure'
-        run: node scripts/crawl-scheduler.ts prepare
-      - name: Retry push (3)
-        id: push3
-        if: steps.prepare3.outputs.changes == 'true'
-        continue-on-error: true
-        uses: stefanzweifel/git-auto-commit-action@v7.2.1
-        with: *push-options
-      - name: Reapply after push conflict (4)
-        id: prepare4
-        if: steps.push3.outcome == 'failure'
-        run: node scripts/crawl-scheduler.ts prepare
-      - name: Retry push (4)
-        id: push4
-        if: steps.prepare4.outputs.changes == 'true'
-        continue-on-error: true
-        uses: stefanzweifel/git-auto-commit-action@v7.2.1
-        with: *push-options
-      - name: Reapply after push conflict (5)
-        id: prepare5
-        if: steps.push4.outcome == 'failure'
-        run: node scripts/crawl-scheduler.ts prepare
-      - name: Retry push (5)
-        id: push5
-        if: steps.prepare5.outputs.changes == 'true'
-        continue-on-error: true
-        uses: stefanzweifel/git-auto-commit-action@v7.2.1
-        with: *push-options
       - name: Report push failure
-        if: steps.push5.outcome == 'failure'
+        if: steps.push2.outcome == 'failure'
         run: exit 1
       - name: Send webhooks
-        if: steps.push1.outcome == 'success' || steps.push2.outcome == 'success' || steps.push3.outcome == 'success' || steps.push4.outcome == 'success' || steps.push5.outcome == 'success'
+        if: steps.push1.outcome == 'success' || steps.push2.outcome == 'success'
         env:
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
         run: node scripts/crawl-scheduler.ts notify

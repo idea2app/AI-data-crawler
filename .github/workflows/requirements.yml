@@ -27,7 +27,7 @@ jobs:
           node-version: 26
       - uses: pnpm/action-setup@v6.1.1
         with:
-          version: 12.26.0
+          version: 12
       - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
       - uses: actions/github-script@v9.0.0
         id: issue
@@ -45,17 +45,21 @@ jobs:
           template-path: .github/ISSUE_TEMPLATE/crawl-request.yml
           issue-body: ${{ steps.issue.outputs.result }}
       - name: Install selected CLI
+        env:
+          AI_ENGINE: ${{ steps.parse.outputs.issueparser_agent }}
         run: >-
           pnpm exec zx scripts/ai-install.ts --engine
-          "$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).agent)' "$HOME/issue-parser-result.json")"
+          "$AI_ENGINE"
       - name: Discover sources
         id: discover
         run: >-
           pnpm exec zx scripts/requirements-discover.ts
-          --issue-number "$(node -e 'const e=JSON.parse(require("node:fs").readFileSync(process.env.GITHUB_EVENT_PATH,"utf8"));const n=String(e.issue?.number ?? e.inputs?.issue_number ?? "");if(!/^[1-9][0-9]*$/.test(n)||!Number.isSafeInteger(Number(n)))throw Error("Invalid issue number");console.log(n)')"
-          --fields-file "$HOME/issue-parser-result.json"
+          --issue-number "$ISSUE_NUMBER"
+          --fields-json "$FIELDS_JSON"
           --repo ${{ github.repository }}
         env:
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          FIELDS_JSON: ${{ steps.parse.outputs.jsonString }}
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
           COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
