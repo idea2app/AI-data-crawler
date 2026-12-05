@@ -1,0 +1,199 @@
+name: Create source sub-issues
+on:
+  issues:
+    types: [closed]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Completed requirement issue number
+        required: true
+        type: string
+      offset:
+        description: Source task batch offset (used for continuation)
+        default: '0'
+        type: string
+      routed:
+        description: Previously routed source count (used for continuation)
+        default: '0'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: source-tasks-${{ github.event.issue.number || inputs.issue_number }}-${{ inputs.offset || '0' }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: github.event_name == 'workflow_dispatch' || (github.event.issue.state_reason == 'completed' && contains(github.event.issue.labels.*.name, 'documentation'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      count: ${{ steps.plan.outputs.count }}
+      next: ${{ steps.plan.outputs.next }}
+      parent: ${{ steps.plan.outputs.parent }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - name: Build source task plan
+        run: >-
+          pnpm exec zx scripts/source-tasks-create.ts
+          --issue-number "$ISSUE_NUMBER" --repo "$REPOSITORY"
+          --output source-tasks.yml
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: source-task-plan
+          path: source-tasks.yml
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+      - id: plan
+        uses: actions/github-script@v9.0.0
+        env:
+          OFFSET: ${{ inputs.offset || '0' }}
+        with:
+          github-token: ${{ secrets.GH_TOKEN }}
+          script: |
+            const { readFile } = require('node:fs/promises');
+            const { parse } = require('yaml');
+            const { planSourceTasks } = require('./.github/scripts/source-tasks.ts');
+            await planSourceTasks({ github, context, core }, parse(await readFile('source-tasks.yml', 'utf8')), process.env.OFFSET);
+  create:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: source-task-plan
+      - name: Prepare source task
+        id: task
+        continue-on-error: true
+        run: >-
+          pnpm exec zx scripts/source-tasks-extract.ts
+          --plan source-tasks.yml --key "$TASK_KEY" --output .source-task.md
+        env:
+          TASK_KEY: ${{ matrix.key }}
+      - name: Check parent capacity
+        id: capacity
+        if: steps.task.outcome == 'success' && !matrix.duplicate && matrix.issue == ''
+        continue-on-error: true
+        uses: actions/github-script@v9.0.0
+        env:
+          PARENT: ${{ needs.plan.outputs.parent }}
+        with:
+          github-token: ${{ secrets.GH_TOKEN }}
+          script: |
+            const { checkSourceCapacity } = require('./.github/scripts/source-tasks.ts');
+            await checkSourceCapacity({ github, context, core }, Number(process.env.PARENT));
+      - name: Create source issue
+        id: issue
+        if: steps.task.outcome == 'success' && !matrix.duplicate && matrix.issue == '' && steps.capacity.outputs.available == 'true'
+        continue-on-error: true
+        uses: peter-evans/create-issue-from-file@v6.0.0
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+          title: ${{ fromJSON(steps.task.outputs.task).title }}
+          content-filepath: .source-task.md
+      - name: Attach and route source issue
+        id: route
+        if: steps.task.outcome == 'success' && !matrix.duplicate && (matrix.issue != '' || (steps.issue.outcome == 'success' && steps.issue.outputs.issue-number != ''))
+        continue-on-error: true
+        uses: actions/github-script@v9.0.0
+        env:
+          TASK_JSON: ${{ steps.task.outputs.task }}
+          ISSUE_NUMBER: ${{ matrix.issue || steps.issue.outputs.issue-number }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        with:
+          github-token: ${{ secrets.GH_TOKEN }}
+          script: |
+            const { routeSourceIssue } = require('./.github/scripts/source-tasks.ts');
+            await routeSourceIssue({ github, context, core }, JSON.parse(process.env.TASK_JSON), Number(process.env.ISSUE_NUMBER));
+      - name: Record routing result
+        if: always()
+        run: printf '%s\n' "$STATUS" > "$RUNNER_TEMP/$TASK_KEY.txt"
+        env:
+          TASK_KEY: ${{ matrix.key }}
+          STATUS: ${{ matrix.duplicate && 'duplicate' || steps.capacity.outcome == 'failure' && 'capacity check failed' || steps.capacity.outputs.available == 'false' && 'parent sub-issue limit reached' || steps.route.outcome }}
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: source-route-${{ matrix.key }}
+          path: ${{ runner.temp }}/${{ matrix.key }}.txt
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 30
+  report:
+    needs: [plan, create]
+    if: always() && needs.plan.result == 'success'
+    runs-on: ubuntu-latest
+    outputs:
+      routed: ${{ steps.report.outputs.routed }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: source-route-*
+          path: source-results
+          merge-multiple: true
+      - id: report
+        run: >-
+          pnpm exec zx scripts/source-tasks-report.ts
+          --directory source-results --expected "$EXPECTED"
+          --previous "$PREVIOUS" --has-next "$HAS_NEXT"
+        env:
+          EXPECTED: ${{ needs.plan.outputs.count }}
+          PREVIOUS: ${{ inputs.routed || '0' }}
+          HAS_NEXT: ${{ needs.plan.outputs.next != '' }}
+  continue:
+    needs: [plan, create, report]
+    if: always() && needs.report.result == 'success' && needs.plan.outputs.next != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9.0.0
+        env:
+          ISSUE_NUMBER: ${{ needs.plan.outputs.parent }}
+          OFFSET: ${{ needs.plan.outputs.next }}
+          ROUTED: ${{ needs.report.outputs.routed }}
+        with:
+          github-token: ${{ secrets.GH_TOKEN }}
+          script: |
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo, workflow_id: 'source-tasks.yml',
+              ref: context.payload.repository.default_branch,
+              inputs: { issue_number: process.env.ISSUE_NUMBER, offset: process.env.OFFSET, routed: process.env.ROUTED }
+            });

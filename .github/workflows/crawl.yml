@@ -1,0 +1,86 @@
+name: Recurring crawls
+
+on:
+  schedule:
+    - cron: '0 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: recurring-crawls
+  cancel-in-progress: false
+
+jobs:
+  crawl:
+    runs-on: ubuntu-latest
+    env:
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      CRAWL_MANUAL: ${{ github.event_name == 'workflow_dispatch' }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: node
+          check-latest: true
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Set scheduling time
+        run: echo "CRAWL_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
+      - name: Install selected browsers
+        run: node scripts/crawl-scheduler.ts browsers
+      - name: Collect
+        id: collect
+        run: node scripts/crawl-scheduler.ts collect
+      - name: Restore checkout credentials for publishing
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          clean: false
+      - name: Prepare changes
+        id: prepare1
+        run: node scripts/crawl-scheduler.ts prepare
+      - name: Commit and push
+        id: push1
+        if: steps.prepare1.outputs.changes == 'true'
+        continue-on-error: true
+        uses: stefanzweifel/git-auto-commit-action@v7.2.1
+        with: &push-options
+          commit_message: Append scheduled crawl data
+          branch: ${{ github.event.repository.default_branch }}
+          file_pattern: .crawl-schedule.yml
+          add_options: -u
+          skip_dirty_check: true
+          skip_fetch: true
+          skip_checkout: true
+      - name: Reapply after push conflict (2)
+        id: prepare2
+        if: steps.push1.outcome == 'failure'
+        run: node scripts/crawl-scheduler.ts prepare
+      - name: Retry push (2)
+        id: push2
+        if: steps.prepare2.outputs.changes == 'true'
+        continue-on-error: true
+        uses: stefanzweifel/git-auto-commit-action@v7.2.1
+        with: *push-options
+      - name: Report push failure
+        if: steps.push2.outcome == 'failure'
+        run: exit 1
+      - name: Send webhooks
+        if: steps.push1.outcome == 'success' || steps.push2.outcome == 'success'
+        env:
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+        run: node scripts/crawl-scheduler.ts notify
+      - name: Report crawler failures
+        if: always() && steps.collect.outcome == 'success'
+        run: node scripts/crawl-scheduler.ts check

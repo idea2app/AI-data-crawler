@@ -1,0 +1,215 @@
+name: Implement source
+on:
+  pull_request_target:
+    types: [ready_for_review]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Attached source sub-issue number
+        required: true
+        type: string
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+concurrency:
+  group: implement-source-${{ inputs.issue_number || github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  implement:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - name: Resolve selected CLI
+        id: select
+        run: >-
+          pnpm exec zx scripts/implement-source-run.ts --select-engine
+          --issue-number "$ISSUE_NUMBER"
+          --repo ${{ github.repository }}
+        env:
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - name: Install selected CLI
+        if: steps.select.outputs.skip != 'true'
+        run: pnpm exec zx scripts/ai-install.ts --engine "${{ steps.select.outputs.engine }}"
+      - name: Implement source
+        if: steps.select.outputs.skip != 'true'
+        id: implement
+        run: >-
+          pnpm exec zx scripts/implement-source-run.ts --implement-only
+          --issue-number "$ISSUE_NUMBER"
+          --repo ${{ github.repository }}
+        env:
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          QODER_PERSONAL_ACCESS_TOKEN: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
+          MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
+          KILO_CONFIG_CONTENT: ${{ secrets.KILO_CONFIG_CONTENT }}
+      - uses: peter-evans/create-pull-request@v8.1.3
+        if: steps.select.outputs.skip != 'true'
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+          branch: source-${{ inputs.issue_number }}
+          draft: true
+          commit-message: 'Implement source for #${{ inputs.issue_number }}'
+          title: 'Implement source for #${{ inputs.issue_number }}'
+          body: |
+            Implements the source requested by @${{ steps.implement.outputs.author }}.
+
+            Closes #${{ inputs.issue_number }}
+  native-identify:
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      (github.event.pull_request.user.login == 'copilot-swe-agent[bot]' ||
+       startsWith(github.event.pull_request.head.ref, 'source-')) &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    outputs:
+      issue: ${{ steps.identify.outputs.issue }}
+      sample: ${{ steps.inspect.outputs.sample }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/github-script@v9.0.0
+        id: identify
+        with:
+          script: |
+            const { identifyIssue } = require('./.github/scripts/sample.ts');
+            await identifyIssue({ github, context, core });
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - name: Resolve expected sample path
+        id: inspect
+        run: >-
+          pnpm exec zx scripts/implement-source-run.ts --inspect
+          --issue-number ${{ fromJSON(steps.identify.outputs.issue) }}
+          --repo ${{ github.repository }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+  native-sample:
+    needs: native-identify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - name: Run source on the ephemeral GitHub Actions runner
+        id: sample
+        run: |
+          delimiter="$(node -e 'console.log(require("node:crypto").randomUUID())')"
+          echo "::stop-commands::$delimiter"
+          set +e
+          pnpm exec zx scripts/implement-source-run.ts \
+            --sample-only --replace-existing \
+            --issue-number "$ISSUE_NUMBER" --repo "$REPOSITORY"
+          status=$?
+          echo "::$delimiter::"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
+          cp -- "$SAMPLE_PATH" "$RUNNER_TEMP/sample.yml"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ needs.native-identify.outputs.issue }}
+          REPOSITORY: ${{ github.repository }}
+          SAMPLE_PATH: ${{ needs.native-identify.outputs.sample }}
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: native-source-sample
+          path: ${{ runner.temp }}/sample.yml
+          if-no-files-found: error
+          retention-days: 1
+  native-commit:
+    needs: [native-identify, native-sample]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: native-source-sample
+          path: artifact
+      - name: Validate sample on clean runner
+        run: >-
+          pnpm exec zx scripts/implement-source-run.artifact.ts
+          --input artifact/sample.yml --output verified-sample.yml
+      - name: Check PR head
+        uses: actions/github-script@v9.0.0
+        with:
+          script: |
+            const { validateHead } = require('./.github/scripts/sample.ts');
+            await validateHead({ github, context });
+      - name: Check out the reviewed PR head
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+          token: ${{ secrets.GH_TOKEN }}
+      - name: Copy validated sample to PR checkout
+        id: verified
+        run: >-
+          pnpm exec zx scripts/implement-source-run.verify.ts
+          --artifact verified-sample.yml --work pr
+          --issue-number "$ISSUE_NUMBER" --repo "$REPOSITORY"
+        env:
+          ISSUE_NUMBER: ${{ needs.native-identify.outputs.issue }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+      - name: Check sample path
+        run: test "$ACTUAL_PATH" = "$EXPECTED_PATH"
+        env:
+          ACTUAL_PATH: ${{ steps.verified.outputs.sample }}
+          EXPECTED_PATH: ${{ needs.native-identify.outputs.sample }}
+      - name: Stage verified sample
+        run: git -C pr add -f -- "$SAMPLE_PATH"
+        env:
+          SAMPLE_PATH: ${{ steps.verified.outputs.sample }}
+      - name: Commit sample to unchanged PR head
+        uses: stefanzweifel/git-auto-commit-action@v7.2.1
+        with:
+          repository: pr
+          branch: ${{ github.event.pull_request.head.ref }}
+          commit_message: Add verified source sample
+          file_pattern: ${{ steps.verified.outputs.sample }}
+          add_options: -f
+          skip_fetch: true
+          skip_checkout: true
