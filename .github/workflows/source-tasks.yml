@@ -19,10 +19,74 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - run: node scripts/source-tasks-create.mjs
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12.26.0
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - run: >-
+          pnpm exec zx scripts/source-tasks-create.ts
+          --issue-number "$(node -e 'const e=JSON.parse(require("node:fs").readFileSync(process.env.GITHUB_EVENT_PATH,"utf8"));const n=String(e.issue?.number ?? e.inputs?.issue_number ?? "");if(!/^[1-9][0-9]*$/.test(n)||!Number.isSafeInteger(Number(n)))throw Error("Invalid issue number");console.log(n)')"
+          --repo ${{ github.repository }}
         env:
-          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
-          GH_TOKEN: ${{ secrets.AUTOMATION_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - name: Create, attach, and route source issues
+        uses: actions/github-script@v9.0.0
+        env:
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        with:
+          github-token: ${{ secrets.GH_TOKEN }}
+          script: |
+            const { readFile, unlink } = require('node:fs/promises');
+            const { parse } = require('yaml');
+            const { promisify } = require('node:util');
+            const execFile = promisify(require('node:child_process').execFile);
+            const plan = parse(await readFile('.source-tasks.yml', 'utf8'));
+            const { owner, repo } = context.repo;
+            const actor = (await github.rest.users.getAuthenticated()).data.login;
+            const allIssues = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'all', per_page: 100 });
+            let attached = await github.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/sub_issues', { owner, repo, issue_number: plan.parent, per_page: 100 });
+            let routed = 0;
+            for (const task of plan.tasks) {
+              try {
+                const marker = task.body.split('\n')[0];
+                const matches = allIssues.filter(issue => !issue.pull_request && issue.user?.login === actor && issue.body?.includes(marker));
+                if (matches.length > 1) throw new Error('Duplicate source issues');
+                const child = matches[0] || (await github.rest.issues.create({ owner, repo, title: task.title, body: task.body })).data;
+                if (!matches.length) allIssues.push(child);
+                if (!attached.some(issue => issue.id === child.id)) {
+                  try {
+                    await github.request('POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues', { owner, repo, issue_number: plan.parent, sub_issue_id: child.id });
+                  } catch (error) {
+                    attached = await github.paginate('GET /repos/{owner}/{repo}/issues/{issue_number}/sub_issues', { owner, repo, issue_number: plan.parent, per_page: 100 });
+                    if (!attached.some(issue => issue.id === child.id)) throw error;
+                  }
+                  attached.push(child);
+                }
+                if (child.state !== 'open') { routed++; continue; }
+                const dispatchMarker = '<!-- source-implementation-dispatched -->';
+                const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: child.number, per_page: 100 });
+                if (comments.some(comment => comment.user?.login === actor && comment.body === dispatchMarker)) { routed++; continue; }
+                if (plan.engine === 'Copilot') {
+                  if (child.assignees?.some(assignee => /^copilot-swe-agent(?:\[bot\])?$/i.test(assignee.login))) { routed++; continue; }
+                  try {
+                    await execFile('gh', ['issue', 'edit', String(child.number), '--repo', `${owner}/${repo}`, '--add-assignee', '@copilot']);
+                    routed++; continue;
+                  } catch (error) {
+                    core.warning(`Native Copilot assignment failed for #${child.number}; dispatching CLI fallback: ${error.message}`);
+                  }
+                }
+                await github.rest.actions.createWorkflowDispatch({ owner, repo, workflow_id: 'implement-source.yml', ref: context.payload.repository.default_branch, inputs: { issue_number: String(child.number) } });
+                await github.rest.issues.createComment({ owner, repo, issue_number: child.number, body: dispatchMarker });
+                routed++;
+              } catch (error) {
+                core.warning(`Skipping ${task.source}: ${error.message}`);
+              }
+            }
+            await unlink('.source-tasks.yml');
+            if (!routed) core.setFailed('No source issues could be routed');

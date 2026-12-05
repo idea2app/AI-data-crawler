@@ -1,0 +1,34 @@
+import { appendFile, copyFile } from 'node:fs/promises';
+import { $, argv } from 'zx';
+import { outputPath } from './crawl-scheduler.lib.ts';
+import { runAgent } from './ai-runner.ts';
+import { api, repoPath } from './ai-common.ts';
+import { taskBody } from './source-tasks-create.lib.ts';
+import { resolveTask, validateChanges, validateCrawler } from './implement-source-run.lib.ts';
+
+const { id, parent, data, source, info } = await resolveTask(argv['issue-number'], String(argv.repo || ''));
+if (argv.inspect) {
+  if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `sample=${outputPath(source.url)}\n`);
+} else if (argv['select-engine']) {
+  const repo = String(argv.repo || '');
+  const owner = repo.split('/')[0];
+  const existing = await api(`${repoPath(repo)}/pulls?state=open&head=${encodeURIComponent(`${owner}:source-${id}`)}`);
+  if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `engine=${data.engine}\nskip=${existing.length > 0}\n`);
+} else {
+  const samplePath = outputPath(source.url);
+  const baseCommit = (await $({ quiet: true })`git rev-parse HEAD`).stdout.trim();
+  if (!argv['sample-only']) {
+    const prompt = `${taskBody({ parent, data, source, key: info.key })}\nWork in this checkout. Return after implementing; automation will execute the crawler and open the PR.`;
+    await runAgent(data.engine, prompt);
+    if ((await $({ quiet: true })`git rev-parse HEAD`).stdout.trim() !== baseCommit) throw new Error('Agent must not create commits');
+    await validateChanges(samplePath);
+  }
+  if (argv['validate-changes']) await validateChanges(samplePath);
+  if (!argv['implement-only']) {
+    const sample = await validateCrawler(source.url, data.frequency, { replace: Boolean(argv['replace-existing']) });
+    if (!argv['sample-only'] || argv['validate-changes']) await validateChanges(sample);
+    if (argv['artifact']) await copyFile(sample, String(argv.artifact));
+    if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `sample=${sample}\n`);
+  }
+  if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, `author=${data.author}\n`);
+}

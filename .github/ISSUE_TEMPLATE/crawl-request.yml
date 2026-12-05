@@ -15,9 +15,7 @@ body:
       id: time_span
       attributes:
           label: Time span
-          description: Specify the date range or historical coverage.
-      validations:
-          required: true
+          description: Optionally specify the date range or historical coverage as text.
     - type: input
       id: region
       attributes:

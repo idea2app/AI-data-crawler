@@ -1,31 +1,74 @@
 # AI-data-crawler
 
-通过 GitHub Issues、AI agent 和 GitHub Actions，将数据爬取需求转化为可审查的爬虫。
+Data Crawler scaffold based on TypeScript, LLM & GitHub.
 
-## 使用流程
+Turn data collection requests into reviewable crawlers using GitHub Issues, AI agents, and GitHub Actions. Automation uses [TypeScript][1], [zx][2], and [pnpm][3]; requirement source lists, crawler manifests, and collected data use native [YAML][4].
 
-1. 在 Issues 中选择数据爬取需求模板，填写内容领域、时间跨度、地域范围、预设源站、数据字段、更新频率和 AI agent。
-2. 需求分析工作流查找并验证源站，提交需求文档及源站清单 PR。审阅并合并后，需求 issue 关闭，工作流为各源站创建子 issue。
-3. 所选 agent 分析页面渲染方式和可用 API，选择 JSDOM、Playwright 或 KoAJAX，实现基于 `mobx-restful-migrator` 的爬虫及 10 条样例数据，提交 PR 审核。
-4. 爬虫合并后按需求中的频率定时运行，数据追加至源站域名和页面路径对应的 YAML 文件。仓库可在后台配置 webhook，接收包含源站信息和新增数据的通知，无需在 issue 中填写。
+## Workflow
 
-## 初始化配置
+1. Open a **Data crawling request** issue describing the content domain, geographic scope, desired fields, update frequency, and AI agent. Suggested sources, a text-based time span, and additional details are optional.
+2. The requirement workflow discovers and verifies source websites, then opens a pull request with `document/{issue-title}-{issue-number}/requirements.md` and the adjacent `sources.yml` source list. Review the sources and merge the pull request.
+3. Completing the requirement issue creates a sub-issue for each source. The chosen agent examines the page and available APIs, chooses [JSDOM][5], [Playwright][6], or [KoAJAX][7], and writes a crawler based on [mobx-restful-migrator][8]. The Actions workflow runs the generated crawler with `--limit 10` and saves a sample of 1–10 records; sampling uses a read-only GitHub token and keeps repository and provider secrets separate. For CLI implementations it opens a pull request; for a same-repository Copilot coding agent pull request it samples when a non-draft pull request is opened, marked ready for review, or updated, and a separate job adds the sample.
+4. Once merged, registered crawlers run at the requested frequency. Records are deduplicated by structural equality against existing data and within each batch, then stored in YAML files organized by source domain and path. An optional webhook receives the source URL and newly added records.
 
-在由此模板创建的仓库中启用 Issues、Actions 及创建 PR 的权限，确保默认分支允许 Actions 推送数据；启用 GitHub Copilot coding agent 后才能指派 Copilot 子任务。配置仓库 Actions secrets：
+## Setup
 
-- `AUTOMATION_TOKEN`：能访问本仓库的令牌，需具备 Contents、Issues、Pull requests 和 Actions 的写权限；用于创建 PR、关联子 issue、指派 agent 和触发工作流。指派 Copilot 时还需授予令牌适用的 Copilot 请求权限。
-- 所选 AI 厂商对应的凭据：`COPILOT_TOKEN`、`OPENAI_API_KEY`、`GEMINI_API_KEY`、`ANTHROPIC_API_KEY`、`QODER_PERSONAL_ACCESS_TOKEN`、`MOONSHOT_API_KEY` 或 `KILO_CONFIG_CONTENT`。只需配置会使用到的厂商。
-- `WEBHOOK_URL`：可选的后台通知地址；不配置时跳过通知。每次数据成功推送后，向该地址 POST JSON，包含 `source`（源站 URL）和 `records`（本次抓取的数据）。
+Create a repository from this template, enable Issues and Actions, and allow Actions to create pull requests and push collected data to the default branch. Enable GitHub Copilot coding agent when choosing Copilot for source implementation. Configure the following repository Actions secrets, following the separate token roles in the [Web-full-stack reference][9]:
 
-定时任务以 UTC 为准：每小时、每天 00:00、每周一 00:00 或每月 1 日 00:00。也可在 Actions 中手动运行爬取工作流；GitHub 定时任务可能延迟，错过的多个周期合并为一次补采。数据文件以 JSON 数组形式写入 `.yml`（JSON 是 YAML 的子集），重复抓取的记录也会追加。源地址含查询参数时，文件名附加查询哈希以避免覆盖；单次爬虫标准输出上限为 64 MiB。
+| Secret | Purpose and permissions |
+| --- | --- |
+| `GH_TOKEN` | Personal access token (PAT) for GitHub API operations, including issue and pull request management, sub-issues, agent assignment, and workflow dispatch. The reference uses a **classic PAT** with `repo` and `workflow` scopes. These scopes grant broad access; `project` or `read:project` applies only when using GitHub Projects. |
+| `COPILOT_GITHUB_TOKEN` | Separate personal **fine-grained PAT** for Copilot CLI. Grant **Account permissions → Copilot Requests: Read**. This authorizes Copilot requests rather than repository writes. Copilot CLI prioritizes this variable over `GH_TOKEN` and `GITHUB_TOKEN`. |
+| `WEBHOOK_URL` | Optional endpoint for a JSON POST containing `source` and `records` after collected data is pushed. |
 
-需求 PR 的 `sources.yml` 也采用 JSON 格式的 YAML，审阅时请保持该格式。合并的爬虫通过 `crawlers/` 中的 JSON 清单登记源站、频率和脚本；脚本通过标准输出返回 JSON 数组。Playwright 爬虫的清单还须注明所需浏览器，以便工作流安装。
+For `GH_TOKEN`, a repository-scoped fine-grained PAT can use **Metadata: Read** and **Actions, Contents, Issues, and Pull requests: Read and write**. GitHub documents these permissions for [Copilot agent assignment][10]; organization approval, repository access, and an eligible Copilot license or policy also apply. The Copilot-specific fine-grained token grants separate account-level access, while repository operations require repository permissions. GitHub App installation tokens and the automatic Actions `GITHUB_TOKEN` have different capabilities; use a PAT for agent assignment. Review [GitHub's fine-grained PAT limitations][11] and your organization's policies when choosing a token.
 
-如需求分析或源站实现工作流失败，可在 Actions 中重新运行失败的任务；也可手动触发相应工作流并填写 issue 编号。源站实现派发成功不代表实现任务已成功，应检查该任务的运行状态和 PR。
-Webhook 在数据推送后发送；通知失败不会回滚数据，重新运行爬取会再次采集和追加，而不是单独重发上次通知。
+`GITHUB_TOKEN` is automatically issued to each workflow and uses the workflow's declared permissions. In repository Actions settings, choose the appropriate read/write permissions and enable **Allow GitHub Actions to create and approve pull requests** where needed. For organization-billed Copilot CLI requests, an organization owner must enable the Copilot CLI policy. See [Copilot CLI in Actions][12] and [Copilot CLI authentication][13].
 
-本地使用 Node.js 22 运行 `node --test tests/*.mjs` 可执行自动化测试；实际 AI、GitHub 和源站集成还需相应凭据和网络。
+Configure the provider secret for each selected non-Copilot agent:
 
-## 风险提示
+| Agent | Repository secret |
+| --- | --- |
+| OpenAI Codex | `OPENAI_API_KEY` |
+| Gemini CLI | `GEMINI_API_KEY` |
+| Claude Code | `ANTHROPIC_API_KEY` |
+| Qoder CLI | `QODER_PERSONAL_ACCESS_TOKEN` |
+| Kimi CLI | `MOONSHOT_API_KEY` |
+| Kilo CLI | `KILO_CONFIG_CONTENT` (JSON configuration with model and provider credentials) |
 
-AI agent 会读取需求、源站页面及其内容并运行命令。恶意或错误内容可能影响生成结果、触发提示词注入或泄露 agent 能访问的凭据；合并前请审阅源站、代码和数据。请仅配置必要的最小权限凭据，保护 webhook 和 AI 服务密钥，并自行评估数据采集的授权、隐私和网站使用条款。
+## Scheduling and operation
+
+Schedules use UTC: hourly, daily at 00:00, weekly on Monday at 00:00, or monthly on the first day at 00:00. The recurring crawl workflow also supports manual execution. GitHub scheduled runs can be delayed; missed intervals are collected in a subsequent run.
+
+Crawler registration under `crawlers/` identifies each source, frequency, and script. Scripts emit a YAML list of records on standard output; Playwright registrations identify the browser to install. Source `example.com/path` writes to `example.com/path.yml`, with `index.yml` for a trailing slash. Query parameters receive a hash in the output filename to distinguish source URLs. The `.crawl-schedule.yml` file tracks scheduling; failed sources are reported as warnings and remain due for a later run. Crawler standard output is limited to 64 MiB while streaming.
+
+Retry failed requirement or source implementation jobs from Actions, or manually dispatch their workflows with the issue number. Check the dispatched implementation run and its pull request for completion. Webhooks are sent after the data push; delivery failure leaves the committed data intact.
+
+## Development
+
+Use Node.js 26+ and pnpm:
+
+```shell
+pnpm install
+pnpm test
+```
+
+Integration with AI providers, GitHub, and source websites requires appropriate credentials and network access.
+
+## Security and responsible use
+
+AI agents read issue text and source content and can execute commands. Malicious content can influence generated code through prompt injection or expose credentials available to an agent. Review sources, generated code, and data before merging; grant the minimum practical permissions, protect secrets and webhook endpoints, and assess authorization, privacy, and website terms for each collection.
+
+[1]: https://www.typescriptlang.org/
+[2]: https://github.com/google/zx
+[3]: https://pnpm.io/
+[4]: https://yaml.org/
+[5]: https://github.com/jsdom/jsdom
+[6]: https://playwright.dev/
+[7]: https://www.npmjs.com/package/koajax
+[8]: https://www.npmjs.com/package/mobx-restful-migrator
+[9]: https://github.com/idea2app/Web-full-stack/blob/main/ReadMe.md#github-tokens
+[10]: https://github.github.com/gh-aw/reference/copilot-cloud-agent/#using-a-personal-access-token-pat
+[11]: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens#fine-grained-personal-access-tokens
+[12]: https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli-in-actions
+[13]: https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli
