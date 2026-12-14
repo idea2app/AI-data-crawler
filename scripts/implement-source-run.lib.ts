@@ -1,13 +1,17 @@
+import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, open, readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { $ } from 'zx';
+import { promisify } from 'node:util';
+import { $, usePowerShell } from 'zx';
 import { parse, stringify } from 'yaml';
 import type { Issue } from 'mobx-github';
 import { githubClient, issueNumber, pages, readMarker, repoPath } from './ai-common.ts';
 import { mergedRequirement } from './source-tasks-create.lib.ts';
 import { loadManifests, outputPath } from './crawl-scheduler.lib.ts';
+
+if (process.platform === 'win32') usePowerShell();
 
 export async function resolveTask(number: unknown, repo: string) {
   const id = issueNumber(number),
@@ -31,12 +35,12 @@ export async function resolveTask(number: unknown, repo: string) {
   if (!attached.some(item => item.id === child.id))
     throw new Error('Source issue is not attached to its parent');
 
-  return { id, parent, data, source, info };
+  return { id, parent, data, source, info, child };
 }
 
 const childEnv = () =>
   Object.fromEntries(
-    ['PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TZ', 'SYSTEMROOT']
+    ['PATH', 'HOME', 'USER', 'LANG', 'LC_ALL', 'TZ', 'TMP', 'TEMP', 'TMPDIR', 'SYSTEMROOT']
       .filter(key => process.env[key])
       .map(key => [key, process.env[key]]),
   );
@@ -133,11 +137,11 @@ export async function validateCrawler(
     else await $({ env })`pnpm exec playwright install ${manifest.browser}`;
   }
 
-  const { stdout } = await $({
-    env,
-    quiet: true,
-    timeout: '3m',
-  })`node ${manifest.script} --limit 10`;
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    ['--import', 'tsx', manifest.script, '--limit', '10'],
+    { env, timeout: 180_000, maxBuffer: Infinity },
+  );
   const rows = validateRows(stdout);
   const sample = outputPath(source);
 
@@ -168,7 +172,7 @@ export async function validateChanges(sample: string) {
           /^scripts\/(?!ai|requirements|source-tasks|implement-source|crawl-scheduler)[^/]+\.(?:ts|mjs|js|cjs)$/.test(
             file,
           ) ||
-          /^tests\/[^/]+\.(?:ts|mjs|js|cjs)$/.test(file)));
+          /^tests\/[^/]+\.test\.ts$/.test(file)));
 
     if (!allowed) throw new Error(`Unrelated change is not allowed: ${file}`);
   }

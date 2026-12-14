@@ -2,8 +2,9 @@ import { mkdir } from 'node:fs/promises';
 import { delimiter, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { $ } from 'zx';
-import { shellOptions } from './shell.ts';
+import { $, usePowerShell } from 'zx';
+
+if (process.platform === 'win32') usePowerShell();
 
 const packages: Record<string, string> = {
   Copilot: '@github/copilot@1.0.121',
@@ -34,7 +35,7 @@ const env = Object.fromEntries(
 );
 
 if (engine === 'Kimi CLI') {
-  await $({ ...shellOptions, env, stdio: 'inherit' })`${'pipx'} install kimi-cli==1.52.0`;
+  await $({ env, stdio: 'inherit' })`pipx install kimi-cli==1.52.0`;
 } else {
   if (!env.HOME) throw new Error('HOME is required');
   env.PNPM_HOME = `${env.HOME}/.local/share/pnpm`;
@@ -44,8 +45,7 @@ if (engine === 'Kimi CLI') {
   const name = packages[engine].slice(0, packages[engine].lastIndexOf('@'));
 
   await $({
-    ...shellOptions,
     env,
     stdio: 'inherit',
-  })`${'pnpm'} add --global --allow-build ${name} --config.strict-dep-builds=false ${packages[engine]}`;
+  })`pnpm add --global --allow-build ${name} --config.strict-dep-builds=false ${packages[engine]}`;
 }

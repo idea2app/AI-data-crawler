@@ -3,8 +3,9 @@ import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/pr
 import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import { $ } from 'zx';
-import { shellOptions } from './shell.ts';
+import { $, usePowerShell } from 'zx';
+
+if (process.platform === 'win32') usePowerShell();
 
 const root = process.cwd();
 const stateFile = '.crawl-state.yml';
@@ -297,6 +298,9 @@ function childEnv(): NodeJS.ProcessEnv {
     'LANG',
     'LC_ALL',
     'TZ',
+    'TMP',
+    'TEMP',
+    'TMPDIR',
     'SYSTEMROOT',
     'WINDIR',
     'CRAWL_LIMIT',
@@ -333,12 +337,12 @@ export async function collect(manual: boolean, date: Date): Promise<void> {
 
       const script = await scriptPath(manifest.script);
       const result = await $({
-        ...shellOptions,
+        prefix: process.platform === 'win32' ? '& ' : $.prefix,
         cwd: root,
         env: childEnv(),
         quiet: true,
         nothrow: true,
-      })`${process.execPath} ${script}`;
+      })`${process.execPath} --import tsx ${script}`;
       if (result.exitCode !== 0)
         throw new Error(`Crawler process failed${result.stderr ? `\n${result.stderr}` : ''}`);
 
@@ -534,11 +538,10 @@ export async function installBrowsers(manual: boolean, date: Date): Promise<void
   for (const browser of selectedBrowsers) {
     try {
       await $({
-        ...shellOptions,
         cwd: root,
         env: childEnv(),
         stdio: 'inherit',
-      })`${'pnpm'} exec playwright install --with-deps ${browser}`;
+      })`pnpm exec playwright install --with-deps ${browser}`;
     } catch {
       failed.push(browser);
     }

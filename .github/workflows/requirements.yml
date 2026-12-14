@@ -22,38 +22,40 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: 26
       - uses: pnpm/action-setup@v6.1.1
         with:
           version: 12
-      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
-      - uses: actions/github-script@v9.0.0
-        id: issue
+      - uses: actions/setup-node@v7.2.0
         with:
-          github-token: ${{ secrets.GH_TOKEN }}
-          result-encoding: string
-          script: |
-            const issueNumber = String(context.payload.issue?.number ?? context.payload.inputs?.issue_number ?? '');
-            if (!/^[1-9][0-9]*$/.test(issueNumber) || !Number.isSafeInteger(Number(issueNumber))) throw new Error('Invalid issue number');
-            const { data } = await github.rest.issues.get({ ...context.repo, issue_number: Number(issueNumber) });
-            return data.body || '';
+          node-version: 26
+      - id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v5.0.4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - name: Read requirement issue
+        id: issue
+        run: pnpm exec tsx scripts/requirement.ts "$ISSUE_NUMBER"
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
       - uses: stefanbuck/github-issue-parser@v3.2.5
         id: parse
         with:
           template-path: .github/ISSUE_TEMPLATE/crawl-request.yml
-          issue-body: ${{ steps.issue.outputs.result }}
+          issue-body: ${{ steps.issue.outputs.body }}
       - name: Install selected CLI
         env:
           AI_ENGINE: ${{ steps.parse.outputs.issueparser_agent }}
         run: >-
-          pnpm exec zx scripts/ai-install.ts --engine
+          pnpm exec tsx scripts/ai-install.ts --engine
           "$AI_ENGINE"
       - name: Discover sources
         id: discover
         run: >-
-          pnpm exec zx scripts/requirements-discover.ts
+          pnpm exec tsx scripts/requirements-discover.ts
           --issue-number "$ISSUE_NUMBER"
           --fields-json "$FIELDS_JSON"
           --repo ${{ github.repository }}

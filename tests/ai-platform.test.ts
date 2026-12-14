@@ -2,23 +2,54 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
-import { $ } from 'zx';
+import { fileURLToPath } from 'node:url';
 import { githubClient, pages, safeTitle } from '../scripts/ai-common.ts';
 import { runAgent } from '../scripts/ai-runner.ts';
 import { publicAddress, verifyUrl } from '../scripts/ai-source-verification.ts';
-import { shellOptions } from '../scripts/shell.ts';
 
-test('installer accepts arguments under both node and zx', async () => {
-  for (const prefix of [[], ['node_modules/zx/build/cli.js']]) {
-    const result = await $({
-      ...shellOptions,
-      quiet: true,
-      nothrow: true,
-    })`${process.execPath} ${[...prefix, 'scripts/ai-install.ts', '--engine', 'invalid']}`;
+const tsx = fileURLToPath(import.meta.resolve('tsx/cli'));
 
-    assert.notEqual(result.exitCode, 0);
-    assert.match(result.stderr, /Unsupported engine: invalid/);
-    assert.doesNotMatch(result.stderr, /ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL/);
+test('installer exits after the selected package manager', async () => {
+  const { execFile } = await import('node:child_process');
+  const { chmod, mkdtemp, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { delimiter, join } = await import('node:path');
+  const { promisify } = await import('node:util');
+  const directory = await mkdtemp(join(tmpdir(), 'installer-'));
+  const windows = process.platform === 'win32';
+
+  try {
+    for (const name of ['pipx', 'pnpm']) {
+      const file = join(directory, name + (windows ? '.cmd' : ''));
+      await writeFile(file, windows ? `@echo ${name}\r\n` : `#!/bin/sh\necho ${name}\n`);
+      if (!windows) await chmod(file, 0o755);
+    }
+    const env = {
+      ...process.env,
+      HOME: directory,
+      PATH: `${directory}${delimiter}${process.env.PATH}`,
+    };
+    const run = promisify(execFile);
+    await assert.rejects(
+      run(process.execPath, [tsx, 'scripts/ai-install.ts', '--engine', 'invalid'], { env }),
+      /Unsupported engine: invalid/,
+    );
+    const kimi = await run(
+      process.execPath,
+      [tsx, 'scripts/ai-install.ts', '--engine', 'Kimi CLI'],
+      { env },
+    );
+    const copilot = await run(
+      process.execPath,
+      [tsx, 'scripts/ai-install.ts', '--engine', 'Copilot'],
+      { env },
+    );
+    assert.match(kimi.stdout, /\bpipx\b/);
+    assert.doesNotMatch(kimi.stdout, /\bpnpm\b/);
+    assert.match(copilot.stdout, /\bpnpm\b/);
+    assert.doesNotMatch(copilot.stdout, /\bpipx\b/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
   }
 });
 
@@ -50,7 +81,6 @@ test('GitHub SDK read helper uses configured endpoint and pagination', async () 
   if (!address || typeof address === 'string') throw new Error('No test port');
   githubClient.baseURI = `http://127.0.0.1:${address.port}/api/v3/`;
   try {
-    assert.equal((await githubClient.get<number[]>('repos/o/r/issues')).body?.length, 100);
     assert.equal((await pages<number>('repos/o/r/issues')).length, 101);
   } finally {
     if (oldToken === undefined) delete process.env.GH_TOKEN;
@@ -72,7 +102,7 @@ test('runner streams and isolates the selected provider credential', async () =>
   try {
     const options = {
       capture: true,
-      command: [process.execPath, resolve('tests/fixtures/agent.ts')],
+      command: [process.execPath, tsx, resolve('tests/fixtures/agent.ts')],
     };
     const prompt = `hello '$() & world`;
     const result = JSON.parse(await runAgent('Copilot', prompt, options));

@@ -23,6 +23,7 @@
     "husky": "^9.1.7",
     "lint-staged": "^17.6.3",
     "prettier": "^3.10.2",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2"
   },
   "prettier": {
@@ -36,7 +37,7 @@
   "scripts": {
     "prepare": "husky",
     "lint": "lint-staged",
-    "test": "node --test tests/*.ts",
+    "test": "tsx --test tests/*.test.ts",
     "typecheck": "tsc --noEmit"
   }
 }

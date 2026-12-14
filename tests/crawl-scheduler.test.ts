@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import { chmod, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse, stringify } from 'yaml';
-import { $ } from 'zx';
+import { $, usePowerShell } from 'zx';
 import { due, outputPath, periodStart } from '../scripts/crawl-scheduler.lib.ts';
-import { shellOptions } from '../scripts/shell.ts';
+
+if (process.platform === 'win32') usePowerShell();
 
 const root = process.cwd();
+const tsx = fileURLToPath(import.meta.resolve('tsx/cli'));
 const scheduler = path.join(root, 'scripts/crawl-scheduler.ts');
 const fixture = path.join(root, 'tests', `crawl-fixture-${process.pid}`);
 await mkdir(fixture);
@@ -16,12 +19,12 @@ after(async () => rm(fixture, { recursive: true, force: true }));
 
 const run = async (command: string, env: NodeJS.ProcessEnv = {}) =>
   await $({
-    ...shellOptions,
+    prefix: process.platform === 'win32' ? '& ' : $.prefix,
     cwd: fixture,
     env: { ...process.env, ...env },
     quiet: true,
     nothrow: true,
-  })`${process.execPath} ${[scheduler, command]}`;
+  })`${process.execPath} ${[tsx, scheduler, command]}`;
 async function writeYaml(file: string, value: unknown) {
   await writeFile(path.join(fixture, file), stringify(value));
 }

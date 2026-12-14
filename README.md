@@ -6,6 +6,31 @@ Turn data collection requests into reviewable crawlers using GitHub Issues, AI a
 
 ## Workflow
 
+```mermaid
+flowchart TB
+  subgraph requirements[Requirement]
+    direction LR
+    A[Data crawling request] --> B[Discover and verify sources]
+    B --> C[Review and merge requirement PR]
+    C --> D[Requirement issue completed]
+    D --> E[Create and attach source issues]
+  end
+  subgraph implementation[Implementation and sampling]
+    direction RL
+    F[Copilot assignment or CLI implementation] --> G[Draft crawler PR]
+    G --> H[Reviewer marks PR ready]
+    H --> I[Run and validate sample]
+    I --> J[Commit sample to PR]
+  end
+  subgraph collection[Collection]
+    direction LR
+    K[Review and merge crawler PR] --> L[Scheduled crawl and deduplication]
+    L --> M[Push YAML data]
+    M --> N[Optional Web hook]
+  end
+  requirements --> implementation --> collection
+```
+
 1. Open a **Data crawling request** issue describing the content domain, geographic scope, desired fields, update frequency, and AI agent. Suggested sources, a text-based time span, and additional details are optional.
 2. The requirement workflow discovers and verifies source websites, then opens a pull request with `document/{issue-title}-{issue-number}/requirements.md` and the adjacent `sources.yml` source list. Review the sources and merge the pull request.
 3. Completing the requirement issue creates a sub-issue for each source. The chosen agent examines the page and available APIs, chooses [JSDOM][5], [Playwright][6], or [KoAJAX][7], and writes a crawler based on [mobx-restful-migrator][8]. Review the crawler in its draft pull request before marking it ready for review. The Actions workflow then runs it with `--limit 10` and adds a sample of 1–10 records.
@@ -57,6 +82,8 @@ pnpm typecheck
 ```
 
 Installing dependencies enables a Husky pre-commit hook that runs lint-staged and Prettier on staged Markdown, JSON, YAML and TypeScript files.
+
+Automation entry points and reusable business logic live under `scripts/`. Workflow entry points read their inputs and write Actions outputs; reusable `.lib.ts` modules do not run workflow steps on import. Run TypeScript scripts with `pnpm exec tsx <script>`.
 
 Integration with AI providers, GitHub, and source websites requires appropriate credentials and network access.
 

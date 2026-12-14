@@ -1,7 +1,8 @@
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { $ } from 'zx';
-import { shellOptions } from './shell.ts';
+import { $, usePowerShell } from 'zx';
+
+if (process.platform === 'win32') usePowerShell();
 
 type Provider = { command: string; secret: string; args: (prompt: string) => string[] };
 type AgentOptions = { capture?: boolean; command?: string[] };
@@ -72,7 +73,7 @@ export async function runAgent(
       : provider.command;
   const [executable, ...prefix] = override || [command];
   const child = $({
-    ...shellOptions,
+    prefix: process.platform === 'win32' ? '& ' : $.prefix,
     env,
     quiet: true,
     stdio: ['ignore', 'pipe', 'inherit'],

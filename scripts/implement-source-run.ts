@@ -1,5 +1,6 @@
 import { appendFile, copyFile, writeFile } from 'node:fs/promises';
-import { $, argv } from 'zx';
+import { randomUUID } from 'node:crypto';
+import { $, argv, usePowerShell } from 'zx';
 import { stringify } from 'yaml';
 import type { PullRequest } from 'mobx-github';
 import { outputPath } from './crawl-scheduler.lib.ts';
@@ -8,7 +9,9 @@ import { githubClient, repoPath } from './ai-common.ts';
 import { taskBody } from './source-tasks-create.lib.ts';
 import { resolveTask, validateChanges, validateCrawler } from './implement-source-run.lib.ts';
 
-const { id, parent, data, source, info } = await resolveTask(
+if (process.platform === 'win32') usePowerShell();
+
+const { id, parent, data, source, info, child } = await resolveTask(
   argv['issue-number'],
   String(argv.repo || ''),
 );
@@ -29,11 +32,19 @@ if (argv.inspect) {
   );
 
   if (!existing) throw new Error('Missing pull request list');
-  if (process.env.GITHUB_OUTPUT)
+  if (process.env.GITHUB_OUTPUT) {
+    const delimiter = randomUUID();
+
     await appendFile(
       process.env.GITHUB_OUTPUT,
-      `engine=${data.engine}\nskip=${existing.length > 0}\n`,
+      `engine=${data.engine}
+skip=${existing.length > 0}
+body<<${delimiter}
+${child.body || ''}
+${delimiter}
+`,
     );
+  }
 } else {
   const samplePath = outputPath(source.url);
   const baseCommit = (await $({ quiet: true })`git rev-parse HEAD`).stdout.trim();
