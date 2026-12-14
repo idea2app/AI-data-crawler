@@ -1,7 +1,7 @@
 import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { argv } from 'zx';
 import { parse } from 'yaml';
-import type { SourceTaskPlan } from './source-tasks-create.lib.ts';
+import type { SourceTaskPlan } from './create.lib.ts';
 
 const plan: SourceTaskPlan = parse(
   await readFile(String(argv.plan || '.source-tasks.yml'), 'utf8'),

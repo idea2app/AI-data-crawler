@@ -1,10 +1,8 @@
-import { $, usePowerShell } from 'zx';
 import type { getOctokit } from '@actions/github';
 
-import { issueNumber, marker } from './ai-common.ts';
-import { sourceTaskBatch, type SourceTaskPlan } from './source-tasks-create.lib.ts';
-
-if (process.platform === 'win32') usePowerShell();
+import { marker } from '../ai/common.ts';
+import { $ } from '../shared/process.ts';
+import { sourceTaskBatch, type SourceTaskPlan } from './create.lib.ts';
 
 type Task = {
   parent: number;
@@ -22,6 +20,7 @@ export class SourceTasksAction {
 
   async planSourceTasks(plan: SourceTaskPlan, offset: string) {
     const { github } = this;
+
     if (!/^(?:0|[1-9]\d*)$/.test(offset)) throw new Error('Invalid source task offset');
 
     const batch = sourceTaskBatch(
@@ -64,7 +63,6 @@ export class SourceTasksAction {
   async routeTask(
     task: Task,
     number: number,
-    branch: string | undefined,
     assignNative = async (issue: number, repo: string) => {
       await $`gh issue edit ${String(issue)} --repo ${repo} --add-assignee ${'@copilot'}`;
     },
@@ -82,6 +80,7 @@ export class SourceTasksAction {
       'GET /repos/{owner}/{repo}/issues/{issue_number}/sub_issues',
       { owner, repo, issue_number: task.parent, per_page: 100 },
     );
+
     if (!attached.some(({ id }) => id === child.id))
       try {
         await github.request('POST /repos/{owner}/{repo}/issues/{issue_number}/sub_issues', {
@@ -97,7 +96,7 @@ export class SourceTasksAction {
         );
         if (!attached.some(({ id }) => id === child.id)) throw error;
       }
-    if (child.state !== 'open') return;
+    if (child.state !== 'open') return false;
 
     const dispatchMarker = '<!-- source-implementation-dispatched -->';
     const comments = await github.paginate(github.rest.issues.listComments, {
@@ -106,54 +105,23 @@ export class SourceTasksAction {
       issue_number: number,
       per_page: 100,
     });
-    if (comments.some(({ user, body }) => user?.login === actor && body === dispatchMarker)) return;
+
+    if (comments.some(({ user, body }) => user?.login === actor && body === dispatchMarker))
+      return false;
 
     if (task.engine === 'Copilot') {
       if (child.assignees?.some(({ login }) => /^copilot-swe-agent(?:\[bot\])?$/i.test(login)))
-        return;
+        return false;
       try {
-        return await assignNative(number, `${owner}/${repo}`);
+        await assignNative(number, `${owner}/${repo}`);
+
+        return false;
       } catch (error) {
         this.warning(
           `Native Copilot assignment failed for #${number}; dispatching CLI fallback: ${(error as Error).message}`,
         );
       }
     }
-    if (!branch) throw new Error('Missing default branch');
-
-    await github.rest.actions.createWorkflowDispatch({
-      owner,
-      repo,
-      workflow_id: 'implement-source.yml',
-      ref: branch,
-      inputs: { issue_number: String(number) },
-    });
-    await github.rest.issues.createComment({
-      owner,
-      repo,
-      issue_number: number,
-      body: dispatchMarker,
-    });
-  }
-
-  async continueTasks(
-    issue: unknown,
-    offset: string | undefined,
-    routed: string | undefined,
-    branch: string | undefined,
-  ) {
-    if (!branch) throw new Error('Missing default branch');
-
-    if (!offset || !/^[1-9]\d*$/.test(offset) || !Number.isSafeInteger(Number(offset)))
-      throw new Error('Invalid source task offset');
-    if (!routed || !/^(?:0|[1-9]\d*)$/.test(routed) || !Number.isSafeInteger(Number(routed)))
-      throw new Error('Invalid routed task count');
-
-    await this.github.rest.actions.createWorkflowDispatch({
-      ...this.repo,
-      workflow_id: 'source-tasks.yml',
-      ref: branch,
-      inputs: { issue_number: String(issueNumber(issue)), offset, routed },
-    });
+    return true;
   }
 }

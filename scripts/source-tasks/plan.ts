@@ -4,8 +4,8 @@ import { context, getOctokit } from '@actions/github';
 import { argv } from 'zx';
 import { parse } from 'yaml';
 
-import { SourceTasksAction } from './source-tasks.lib.ts';
-import type { SourceTaskPlan } from './source-tasks-create.lib.ts';
+import { SourceTasksAction } from './action.lib.ts';
+import type { SourceTaskPlan } from './create.lib.ts';
 
 if (!argv.plan) throw new Error('Missing source task plan path');
 

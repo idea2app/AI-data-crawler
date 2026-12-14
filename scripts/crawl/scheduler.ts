@@ -1,15 +1,10 @@
-import {
-  apply,
-  collect,
-  installBrowsers,
-  notify,
-  prepare,
-  reportErrors,
-} from './crawl-scheduler.lib.ts';
+import { apply, collect, installBrowsers, notify, prepare, reportErrors } from './scheduler.lib.ts';
 
 const manual = process.env.CRAWL_MANUAL === 'true';
 const date = process.env.CRAWL_TIME ? new Date(process.env.CRAWL_TIME) : new Date();
+
 if (!Number.isFinite(date.getTime())) throw new Error('Invalid crawl time');
+
 switch (process.argv[2]) {
   case 'browsers':
     await installBrowsers(manual, date);

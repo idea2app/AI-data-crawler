@@ -1,7 +1,8 @@
 import { parse, stringify } from 'yaml';
-import { engines, frequencies, validateSources } from './ai-common.ts';
-import { runAgent } from './ai-runner.ts';
-import { verifyUrl } from './ai-source-verification.ts';
+import { engines, frequencies, validateSources } from '../ai/common.ts';
+import type { Source } from '../ai/common.ts';
+import { runAgent } from '../ai/runner.ts';
+import { verifyUrl } from '../ai/source-verification.ts';
 
 export const parsedFields = (fields: Record<string, unknown>) => {
   const names = {
@@ -70,7 +71,7 @@ ${stringify(fields)}`,
 export async function collectSources(candidates: unknown, verify = verifyUrl) {
   if (!Array.isArray(candidates)) throw new Error('Discovery returned no sources');
 
-  let sources: { name: string; url: string }[] = [];
+  let sources: Source[] = [];
 
   for (const candidate of candidates) {
     try {

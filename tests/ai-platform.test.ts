@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { githubClient, pages, safeTitle } from '../scripts/ai-common.ts';
-import { runAgent } from '../scripts/ai-runner.ts';
-import { publicAddress, verifyUrl } from '../scripts/ai-source-verification.ts';
+import { githubClient, pages, safeTitle } from '../scripts/ai/common.ts';
+import { runAgent } from '../scripts/ai/runner.ts';
+import { publicAddress, verifyUrl } from '../scripts/ai/source-verification.ts';
 
 const tsx = fileURLToPath(import.meta.resolve('tsx/cli'));
 
@@ -21,6 +21,7 @@ test('installer exits after the selected package manager', async () => {
   try {
     for (const name of ['pipx', 'pnpm']) {
       const file = join(directory, name + (windows ? '.cmd' : ''));
+
       await writeFile(file, windows ? `@echo ${name}\r\n` : `#!/bin/sh\necho ${name}\n`);
       if (!windows) await chmod(file, 0o755);
     }
@@ -30,18 +31,19 @@ test('installer exits after the selected package manager', async () => {
       PATH: `${directory}${delimiter}${process.env.PATH}`,
     };
     const run = promisify(execFile);
+
     await assert.rejects(
-      run(process.execPath, [tsx, 'scripts/ai-install.ts', '--engine', 'invalid'], { env }),
+      run(process.execPath, [tsx, 'scripts/ai/install.ts', '--engine', 'invalid'], { env }),
       /Unsupported engine: invalid/,
     );
     const kimi = await run(
       process.execPath,
-      [tsx, 'scripts/ai-install.ts', '--engine', 'Kimi CLI'],
+      [tsx, 'scripts/ai/install.ts', '--engine', 'Kimi CLI'],
       { env },
     );
     const copilot = await run(
       process.execPath,
-      [tsx, 'scripts/ai-install.ts', '--engine', 'Copilot'],
+      [tsx, 'scripts/ai/install.ts', '--engine', 'Copilot'],
       { env },
     );
     assert.match(kimi.stdout, /\bpipx\b/);
@@ -79,6 +81,7 @@ test('GitHub SDK read helper uses configured endpoint and pagination', async () 
   process.env.GH_TOKEN = 'test';
   const address = server.address();
   if (!address || typeof address === 'string') throw new Error('No test port');
+
   githubClient.baseURI = `http://127.0.0.1:${address.port}/api/v3/`;
   try {
     assert.equal((await pages<number>('repos/o/r/issues')).length, 101);
@@ -115,6 +118,23 @@ test('runner streams and isolates the selected provider credential', async () =>
     assert.equal((await runAgent('Copilot', 'large', options)).length, 2_100_000);
     assert.equal(await runAgent('Copilot', 'multiline', options), 'first\nsecond\n');
     await assert.rejects(runAgent('Copilot', 'fail', options));
+
+    const { execFile } = await import('node:child_process');
+    const { promisify } = await import('node:util');
+    const privatePrompt = 'private-prompt-marker';
+    const { stderr } = await promisify(execFile)(
+      process.execPath,
+      [
+        '--import',
+        'tsx',
+        '--input-type=module',
+        '-e',
+        `import { runAgent } from './scripts/ai/runner.ts'; await runAgent('Copilot', ${JSON.stringify(privatePrompt)}, { capture: true, command: [process.execPath, ${JSON.stringify(tsx)}, ${JSON.stringify(resolve('tests/fixtures/agent.ts'))}] });`,
+      ],
+      { env: process.env },
+    );
+    assert.match(stderr, /Running AI agent: Copilot/);
+    assert.doesNotMatch(stderr, /private-prompt-marker/);
   } finally {
     for (const key of keys) {
       if (previous[key] === undefined) delete process.env[key];

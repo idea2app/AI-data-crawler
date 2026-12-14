@@ -37,7 +37,7 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
       - name: Read requirement issue
         id: issue
-        run: pnpm exec tsx scripts/requirement.ts "$ISSUE_NUMBER"
+        run: pnpm exec tsx scripts/requirements/issue.ts "$ISSUE_NUMBER"
         env:
           ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
           GH_TOKEN: ${{ secrets.GH_TOKEN }}
@@ -50,12 +50,12 @@ jobs:
         env:
           AI_ENGINE: ${{ steps.parse.outputs.issueparser_agent }}
         run: >-
-          pnpm exec tsx scripts/ai-install.ts --engine
+          pnpm exec tsx scripts/ai/install.ts --engine
           "$AI_ENGINE"
       - name: Discover sources
         id: discover
         run: >-
-          pnpm exec tsx scripts/requirements-discover.ts
+          pnpm exec tsx scripts/requirements/discover.ts
           --issue-number "$ISSUE_NUMBER"
           --fields-json "$FIELDS_JSON"
           --repo ${{ github.repository }}

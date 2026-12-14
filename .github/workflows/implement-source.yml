@@ -41,7 +41,7 @@ jobs:
       - name: Validate source task
         id: select
         run: >-
-          pnpm exec tsx scripts/implement-source-run.ts --select-engine
+          pnpm exec tsx scripts/implementation/run.ts --select-engine
           --repo ${{ github.repository }}
           --issue-number "$ISSUE_NUMBER"
         env:
@@ -64,14 +64,14 @@ jobs:
           EXPECTED_ENGINE: ${{ steps.select.outputs.engine }}
       - name: Install selected CLI
         if: steps.select.outputs.skip != 'true'
-        run: pnpm exec tsx scripts/ai-install.ts --engine "$AI_ENGINE"
+        run: pnpm exec tsx scripts/ai/install.ts --engine "$AI_ENGINE"
         env:
           AI_ENGINE: ${{ steps.parse.outputs.issueparser_agent }}
       - name: Implement source
         if: steps.select.outputs.skip != 'true'
         id: implement
         run: >-
-          pnpm exec tsx scripts/implement-source-run.ts --implement-only
+          pnpm exec tsx scripts/implementation/run.ts --implement-only
           --issue-number "$ISSUE_NUMBER"
           --repo ${{ github.repository }}
         env:
@@ -122,13 +122,13 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
       - name: Identify source issue
         id: identify
-        run: pnpm exec tsx scripts/sample-identify.ts
+        run: pnpm exec tsx scripts/sample/identify.ts
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Resolve expected sample path
         id: inspect
         run: >-
-          pnpm exec tsx scripts/implement-source-run.ts --inspect
+          pnpm exec tsx scripts/implementation/run.ts --inspect
           --issue-number ${{ fromJSON(steps.identify.outputs.issue) }}
           --repo ${{ github.repository }}
         env:
@@ -161,7 +161,7 @@ jobs:
           delimiter="$(node -e 'console.log(require("node:crypto").randomUUID())')"
           echo "::stop-commands::$delimiter"
           set +e
-          pnpm exec tsx scripts/implement-source-run.ts \
+          pnpm exec tsx scripts/implementation/run.ts \
             --sample-only --replace-existing \
             --issue-number "$ISSUE_NUMBER" --repo "$REPOSITORY"
           status=$?
@@ -201,10 +201,10 @@ jobs:
           path: artifact
       - name: Validate sample on clean runner
         run: >-
-          pnpm exec tsx scripts/implement-source-run.artifact.ts
+          pnpm exec tsx scripts/implementation/artifact.ts
           --input artifact/sample.yml --output verified-sample.yml
       - name: Check PR head
-        run: pnpm exec tsx scripts/sample-validate-head.ts
+        run: pnpm exec tsx scripts/sample/validate-head.ts
         env:
           GH_TOKEN: ${{ github.token }}
       - name: Check out the reviewed PR head
@@ -216,7 +216,7 @@ jobs:
       - name: Copy validated sample to PR checkout
         id: verified
         run: >-
-          pnpm exec tsx scripts/implement-source-run.verify.ts
+          pnpm exec tsx scripts/implementation/verify.ts
           --repo "$REPOSITORY"
           --issue-number "$ISSUE_NUMBER"
           --artifact verified-sample.yml --work pr

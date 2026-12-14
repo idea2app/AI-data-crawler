@@ -3,9 +3,7 @@ import { lstat, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/pr
 import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { parse, stringify } from 'yaml';
-import { $, usePowerShell } from 'zx';
-
-if (process.platform === 'win32') usePowerShell();
+import { $, logWithoutStdout } from '../shared/process.ts';
 
 const root = process.cwd();
 const stateFile = '.crawl-state.yml';
@@ -340,11 +338,8 @@ export async function collect(manual: boolean, date: Date): Promise<void> {
         prefix: process.platform === 'win32' ? '& ' : $.prefix,
         cwd: root,
         env: childEnv(),
-        quiet: true,
-        nothrow: true,
+        log: logWithoutStdout,
       })`${process.execPath} --import tsx ${script}`;
-      if (result.exitCode !== 0)
-        throw new Error(`Crawler process failed${result.stderr ? `\n${result.stderr}` : ''}`);
 
       const records = parse(result.stdout);
 
@@ -542,7 +537,8 @@ export async function installBrowsers(manual: boolean, date: Date): Promise<void
         env: childEnv(),
         stdio: 'inherit',
       })`pnpm exec playwright install --with-deps ${browser}`;
-    } catch {
+    } catch (error) {
+      console.warn(`Browser installation failed for ${browser}:`, error);
       failed.push(browser);
     }
   }

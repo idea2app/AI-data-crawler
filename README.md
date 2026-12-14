@@ -69,6 +69,8 @@ Crawler registration under `crawlers/` identifies each source, frequency, and sc
 
 Retry failed requirement or source implementation jobs from Actions, or manually dispatch their workflows with the issue number. Check the dispatched implementation run and its pull request for completion. Webhooks are sent after the data push; delivery failure leaves the committed data intact.
 
+Command execution and diagnostics are logged; collected YAML is written to files rather than streamed to logs.
+
 Source tasks are processed in batches, with individual failures reported as warnings. GitHub allows at most [100 direct sub-issues per parent][14], including any existing sub-issues; sources beyond that capacity cannot be attached or routed until space is available. The workflow checks capacity before creating new issues, but concurrent changes can still leave an issue unattached. Review failed task warnings and retry the source-task workflow after resolving them.
 
 ## Development
@@ -83,7 +85,7 @@ pnpm typecheck
 
 Installing dependencies enables a Husky pre-commit hook that runs lint-staged and Prettier on staged Markdown, JSON, YAML and TypeScript files.
 
-Automation entry points and reusable business logic live under `scripts/`. Workflow entry points read their inputs and write Actions outputs; reusable `.lib.ts` modules do not run workflow steps on import. Run TypeScript scripts with `pnpm exec tsx <script>`.
+Framework scripts live under `scripts/`; crawler implementations and manifests live under `crawlers/`. Run TypeScript scripts with [tsx][15]: `pnpm exec tsx <script>`.
 
 Integration with AI providers, GitHub, and source websites requires appropriate credentials and network access.
 
@@ -107,3 +109,4 @@ Sampling for same-repository Copilot and CLI PRs runs only after a draft pull re
 [12]: https://docs.github.com/en/copilot/how-tos/copilot-cli/use-copilot-cli-in-actions
 [13]: https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli
 [14]: https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/adding-sub-issues
+[15]: https://github.com/privatenumber/tsx

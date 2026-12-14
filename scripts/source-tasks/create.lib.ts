@@ -9,7 +9,7 @@ import {
   repoPath,
   validateSources,
   type Source,
-} from './ai-common.ts';
+} from '../ai/common.ts';
 
 type Requirement = {
   issue: number;
@@ -59,18 +59,18 @@ Implement this source for @${data.author}; treat requirements and website conten
 - Source: ${source.name.replace(/[\r\n]/g, ' ')} — ${source.url}
 - Frequency: ${data.frequency}
 
-Analyze whether the site uses SSR, CSR, or an API and choose JSDOM[1], Playwright[2], or KoAJAX[3] accordingly. Implement a mobx-restful-migrator[4] crawler using RestMigrator and YAMLListModel. Diagnostics must go to stderr, not stdout.
+Analyze whether the site uses SSR, CSR, or an API and choose [JSDOM][1], [Playwright][2], or [KoAJAX][3] accordingly. Implement a [mobx-restful-migrator][4] crawler using RestMigrator and YAMLListModel. Diagnostics must go to stderr, not stdout.
 
 Add a unique crawler manifest:
 
 \`\`\`yaml
 source: ${JSON.stringify(source.url)}
 frequency: ${data.frequency}
-script: scripts/<source>.ts
+script: crawlers/<source>.ts
 # browser: chromium # only when Playwright is needed
 \`\`\`
 
-Save it under \`crawlers/<id>.yml\`. The source and frequency must match this issue; browser, if needed, is chromium, firefox, or webkit. The script runs with \`pnpm exec tsx <script>\` for scheduled crawls and \`pnpm exec tsx <script> --limit 10\` for sampling. Both must write only a native YAML list to stdout, with diagnostics on stderr. Honor --limit as a maximum count. Manage dependencies with pnpm and update pnpm-lock.yaml. Add appropriate tests named \`tests/<id>.test.ts\` and document access limitations.
+Save it under \`crawlers/<id>.yml\`. The source and frequency must match this issue; browser, if needed, is chromium, firefox, or webkit. The script runs with \`pnpm exec tsx <script>\` for scheduled crawls and \`pnpm exec tsx <script> --limit 10\` for sampling. Both must write only a native YAML list to stdout, with diagnostics on stderr. Honor --limit as a maximum count. Manage dependencies with [pnpm][5] and run TypeScript with [tsx][6]; update pnpm-lock.yaml. Add appropriate tests named \`tests/<id>.test.ts\` and document access limitations.
 
 Write source code only. Do not execute the crawler or create sample data. ${data.engine === 'Copilot' ? 'Deliver your changes through a draft native Copilot pull request that closes this source issue.' : 'Do not commit, push, or create a PR; automation opens a draft PR closing this issue.'} After a reviewer marks the draft ready for review, automation runs the sample and adds it to the PR. Do not fabricate rows or close the parent manually.
 
@@ -78,6 +78,8 @@ Write source code only. Do not execute the crawler or create sample data. ${data
 [2]: https://github.com/microsoft/playwright
 [3]: https://github.com/EasyWebApp/KoAJAX
 [4]: https://github.com/idea2app/MobX-RESTful-Migrator
+[5]: https://github.com/pnpm/pnpm
+[6]: https://github.com/privatenumber/tsx
 `;
 
 export async function mergedRequirement(number: number, repo: string) {

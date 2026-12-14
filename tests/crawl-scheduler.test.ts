@@ -6,14 +6,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parse, stringify } from 'yaml';
 import { $, usePowerShell } from 'zx';
-import { due, outputPath, periodStart } from '../scripts/crawl-scheduler.lib.ts';
+import { due, outputPath, periodStart } from '../scripts/crawl/scheduler.lib.ts';
 
 if (process.platform === 'win32') usePowerShell();
 
 const root = process.cwd();
 const tsx = fileURLToPath(import.meta.resolve('tsx/cli'));
-const scheduler = path.join(root, 'scripts/crawl-scheduler.ts');
+const scheduler = path.join(root, 'scripts/crawl/scheduler.ts');
 const fixture = path.join(root, 'tests', `crawl-fixture-${process.pid}`);
+
 await mkdir(fixture);
 after(async () => rm(fixture, { recursive: true, force: true }));
 
@@ -25,6 +26,7 @@ const run = async (command: string, env: NodeJS.ProcessEnv = {}) =>
     quiet: true,
     nothrow: true,
   })`${process.execPath} ${[tsx, scheduler, command]}`;
+
 async function writeYaml(file: string, value: unknown) {
   await writeFile(path.join(fixture, file), stringify(value));
 }
@@ -65,9 +67,10 @@ test('UTC period boundaries and safe URL mapping', () => {
 test('collects YAML, deduplicates structurally, retries replay, and reports only new items', async () => {
   await mkdir(path.join(fixture, 'crawlers'));
   await writeFile(
-    path.join(fixture, 'crawler.ts'),
+    path.join(fixture, 'crawlers', 'crawler.ts'),
     `
     if (process.env.WEBHOOK_URL || process.env.GH_TOKEN || process.env.GITHUB_TOKEN) process.exit(1);
+    console.error('crawler diagnostic');
     console.log('- id: 1\\n  nested:\\n    a: 2\\n    b: 3\\n- nested: {b: 3, a: 2}\\n  id: 1\\n- id: 2\\n- id: 2');
   `,
   );
@@ -75,7 +78,7 @@ test('collects YAML, deduplicates structurally, retries replay, and reports only
   const manifest = {
     source: 'https://example.com/path?q=1',
     frequency: 'Monthly',
-    script: 'crawler.ts',
+    script: 'crawlers/crawler.ts',
   };
 
   await writeYaml('crawlers/one.yml', manifest);
@@ -85,16 +88,16 @@ test('collects YAML, deduplicates structurally, retries replay, and reports only
   await mkdir(path.dirname(path.join(fixture, output)), { recursive: true });
   await writeYaml(output, [{ nested: { b: 3, a: 2 }, id: 1 }]);
 
-  assert.equal(
-    (
-      await run('collect', {
-        CRAWL_MANUAL: 'true',
-        WEBHOOK_URL: 'secret',
-        GH_TOKEN: 'secret',
-      })
-    ).exitCode,
-    0,
-  );
+  const collected = await run('collect', {
+    CRAWL_MANUAL: 'true',
+    WEBHOOK_URL: 'secret',
+    GH_TOKEN: 'secret',
+  });
+  assert.equal(collected.exitCode, 0);
+  assert.match(collected.stderr, /crawler\.ts/);
+  assert.match(collected.stderr, /crawler diagnostic/);
+  assert.doesNotMatch(collected.stderr, /nested:/);
+  assert.doesNotMatch(collected.stdout, /nested:/);
   assert.equal((await run('apply')).exitCode, 0);
   assert.deepEqual(await readYaml(output), [{ nested: { b: 3, a: 2 }, id: 1 }, { id: 2 }]);
   assert.deepEqual((await readYaml('.crawl-notify.yml'))[0].records, [{ id: 2 }]);
@@ -203,6 +206,9 @@ test(
     const result = await run('collect', { CRAWL_MANUAL: 'true' });
 
     assert.equal(result.exitCode, 0);
+    assert.match(result.stderr, /failure details/);
+    assert.ok(result.stderr.length < 100_000);
+    assert.ok(result.stdout.length < 100_000);
     assert.deepEqual(
       (await readYaml('.crawl-state.yml')).map((entry: { id: string }) => entry.id),
       ['a-large.yml', 'good.yml'],
@@ -293,7 +299,10 @@ test('only due browsers are installed and failures do not block other sources', 
 
   const env = { PATH: `${bin}${path.delimiter}${process.env.PATH}` };
 
-  assert.equal((await run('browsers', env)).exitCode, 0);
+  const installed = await run('browsers', env);
+
+  assert.equal(installed.exitCode, 0);
+  assert.match(installed.stderr, /Browser installation failed for firefox/);
   assert.equal(
     (await readFile(path.join(fixture, 'browsers'), 'utf8')).replace(/\r\n/g, '\n'),
     'chromium\nfirefox\n',

@@ -1,8 +1,6 @@
 import path from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { $, usePowerShell } from 'zx';
-
-if (process.platform === 'win32') usePowerShell();
+import { $ } from '../shared/process.ts';
 
 type Provider = { command: string; secret: string; args: (prompt: string) => string[] };
 type AgentOptions = { capture?: boolean; command?: string[] };
@@ -72,10 +70,13 @@ export async function runAgent(
       ? process.env.COPILOT_COMMAND
       : provider.command;
   const [executable, ...prefix] = override || [command];
+
+  console.error(`Running AI agent: ${engine}`);
+
   const child = $({
     prefix: process.platform === 'win32' ? '& ' : $.prefix,
     env,
-    quiet: true,
+    verbose: false,
     stdio: ['ignore', 'pipe', 'inherit'],
   })`${executable} ${[...prefix, ...provider.args(prompt)]}`;
   const result = child.then(

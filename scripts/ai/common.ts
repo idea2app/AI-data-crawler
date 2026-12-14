@@ -1,5 +1,5 @@
 import { createRequire } from 'node:module';
-import { outputPath } from './crawl-scheduler.lib.ts';
+import { outputPath } from '../crawl/scheduler.lib.ts';
 
 const { githubClient } = createRequire(import.meta.url)(
   'mobx-github',

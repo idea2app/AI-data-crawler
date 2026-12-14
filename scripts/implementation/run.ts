@@ -1,15 +1,15 @@
 import { appendFile, copyFile, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { $, argv, usePowerShell } from 'zx';
+import { argv } from 'zx';
 import { stringify } from 'yaml';
 import type { PullRequest } from 'mobx-github';
-import { outputPath } from './crawl-scheduler.lib.ts';
-import { runAgent } from './ai-runner.ts';
-import { githubClient, repoPath } from './ai-common.ts';
-import { taskBody } from './source-tasks-create.lib.ts';
-import { resolveTask, validateChanges, validateCrawler } from './implement-source-run.lib.ts';
 
-if (process.platform === 'win32') usePowerShell();
+import { outputPath } from '../crawl/scheduler.lib.ts';
+import { runAgent } from '../ai/runner.ts';
+import { githubClient, repoPath } from '../ai/common.ts';
+import { taskBody } from '../source-tasks/create.lib.ts';
+import { $ } from '../shared/process.ts';
+import { resolveTask, validateChanges, validateCrawler } from './run.lib.ts';
 
 const { id, parent, data, source, info, child } = await resolveTask(
   argv['issue-number'],
@@ -47,13 +47,13 @@ ${delimiter}
   }
 } else {
   const samplePath = outputPath(source.url);
-  const baseCommit = (await $({ quiet: true })`git rev-parse HEAD`).stdout.trim();
+  const baseCommit = (await $`git rev-parse HEAD`).stdout.trim();
 
   if (!argv['sample-only']) {
     const prompt = `${taskBody({ parent, data, source, key: info.key })}\nWork in this checkout. Return after implementing; automation will open the draft PR.`;
 
     await runAgent(data.engine, prompt);
-    if ((await $({ quiet: true })`git rev-parse HEAD`).stdout.trim() !== baseCommit)
+    if ((await $`git rev-parse HEAD`).stdout.trim() !== baseCommit)
       throw new Error('Agent must not create commits');
     await validateChanges(samplePath);
   }

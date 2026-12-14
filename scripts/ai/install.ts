@@ -2,9 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { delimiter, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { $, usePowerShell } from 'zx';
-
-if (process.platform === 'win32') usePowerShell();
+import { $ } from '../shared/process.ts';
 
 const packages: Record<string, string> = {
   Copilot: '@github/copilot@1.0.121',
@@ -19,12 +17,14 @@ const scriptIndex = process.argv.findIndex(
   (arg, index) => index > 0 && resolve(arg) === fileURLToPath(import.meta.url),
 );
 if (scriptIndex < 0) throw new Error('Cannot locate installer arguments');
+
 const { values } = parseArgs({
   args: process.argv.slice(scriptIndex + 1),
   options: { engine: { type: 'string' } },
   strict: true,
 });
 if (!values.engine) throw new Error('--engine is required');
+
 const engine = values.engine;
 if (engine !== 'Kimi CLI' && !packages[engine]) throw new Error(`Unsupported engine: ${engine}`);
 

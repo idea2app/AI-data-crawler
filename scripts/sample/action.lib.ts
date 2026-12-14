@@ -17,6 +17,7 @@ export class SampleAction {
 
   async identifyIssue(number: number | undefined) {
     const { owner, repo } = this.repo;
+
     if (!number) throw new Error('Missing pull request number');
 
     const result = await this.github.graphql<IssueReferences>(

@@ -4,14 +4,12 @@ import { constants } from 'node:fs';
 import { lstat, mkdir, open, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import { $, usePowerShell } from 'zx';
 import { parse, stringify } from 'yaml';
 import type { Issue } from 'mobx-github';
-import { githubClient, issueNumber, pages, readMarker, repoPath } from './ai-common.ts';
-import { mergedRequirement } from './source-tasks-create.lib.ts';
-import { loadManifests, outputPath } from './crawl-scheduler.lib.ts';
-
-if (process.platform === 'win32') usePowerShell();
+import { githubClient, issueNumber, pages, readMarker, repoPath } from '../ai/common.ts';
+import { mergedRequirement } from '../source-tasks/create.lib.ts';
+import { loadManifests, outputPath } from '../crawl/scheduler.lib.ts';
+import { $, logWithoutStdout } from '../shared/process.ts';
 
 export async function resolveTask(number: unknown, repo: string) {
   const id = issueNumber(number),
@@ -137,11 +135,18 @@ export async function validateCrawler(
     else await $({ env })`pnpm exec playwright install ${manifest.browser}`;
   }
 
-  const { stdout } = await promisify(execFile)(
+  console.error(
+    `Running crawler sample: ${process.execPath} --import tsx ${manifest.script} --limit 10`,
+  );
+
+  const child = promisify(execFile)(
     process.execPath,
     ['--import', 'tsx', manifest.script, '--limit', '10'],
     { env, timeout: 180_000, maxBuffer: Infinity },
   );
+  child.child.stderr?.pipe(process.stderr, { end: false });
+
+  const { stdout } = await child;
   const rows = validateRows(stdout);
   const sample = outputPath(source);
 
@@ -151,10 +156,10 @@ export async function validateCrawler(
 }
 
 export async function validateChanges(sample: string) {
-  const { stdout: trackedOutput } = await $({ quiet: true })`git ls-files -z`;
+  const { stdout: trackedOutput } = await $({ log: logWithoutStdout })`git ls-files -z`;
   const tracked = new Set(trackedOutput.split('\0').filter(Boolean));
   const { stdout } = await $({
-    quiet: true,
+    log: logWithoutStdout,
   })`git status --porcelain=v1 -z --untracked-files=all`;
 
   for (const entry of stdout.split('\0').filter(Boolean)) {
@@ -168,10 +173,7 @@ export async function validateChanges(sample: string) {
       file === 'pnpm-lock.yaml' ||
       file === sample ||
       (!tracked.has(file) &&
-        (/^crawlers\/[^/]+\.yml$/.test(file) ||
-          /^scripts\/(?!ai|requirements|source-tasks|implement-source|crawl-scheduler)[^/]+\.(?:ts|mjs|js|cjs)$/.test(
-            file,
-          ) ||
+        (/^crawlers\/[^/]+\.(?:yml|ts|mjs|js|cjs)$/.test(file) ||
           /^tests\/[^/]+\.test\.ts$/.test(file)));
 
     if (!allowed) throw new Error(`Unrelated change is not allowed: ${file}`);

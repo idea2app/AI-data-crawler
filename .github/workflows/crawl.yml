@@ -41,10 +41,17 @@ jobs:
       - name: Set scheduling time
         run: echo "CRAWL_TIME=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_ENV"
       - name: Install selected browsers
-        run: pnpm exec tsx scripts/crawl-scheduler.ts browsers
+        run: pnpm exec tsx scripts/crawl/scheduler.ts browsers
       - name: Collect
         id: collect
-        run: pnpm exec tsx scripts/crawl-scheduler.ts collect
+        run: |
+          delimiter="$(node -e 'console.log(require("node:crypto").randomUUID())')"
+          echo "::stop-commands::$delimiter"
+          set +e
+          pnpm exec tsx scripts/crawl/scheduler.ts collect
+          status=$?
+          echo "::$delimiter::"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi
       - name: Restore checkout credentials for publishing
         uses: actions/checkout@v7.0.1
         with:
@@ -53,7 +60,7 @@ jobs:
           clean: false
       - name: Prepare changes
         id: prepare1
-        run: pnpm exec tsx scripts/crawl-scheduler.ts prepare
+        run: pnpm exec tsx scripts/crawl/scheduler.ts prepare
       - name: Commit and push
         id: push1
         if: steps.prepare1.outputs.changes == 'true'
@@ -70,7 +77,7 @@ jobs:
       - name: Reapply after push conflict (2)
         id: prepare2
         if: steps.push1.outcome == 'failure'
-        run: pnpm exec tsx scripts/crawl-scheduler.ts prepare
+        run: pnpm exec tsx scripts/crawl/scheduler.ts prepare
       - name: Retry push (2)
         id: push2
         if: steps.prepare2.outputs.changes == 'true'
@@ -84,7 +91,14 @@ jobs:
         if: steps.push1.outcome == 'success' || steps.push2.outcome == 'success'
         env:
           WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
-        run: pnpm exec tsx scripts/crawl-scheduler.ts notify
+        run: pnpm exec tsx scripts/crawl/scheduler.ts notify
       - name: Report crawler failures
         if: always() && steps.collect.outcome == 'success'
-        run: pnpm exec tsx scripts/crawl-scheduler.ts check
+        run: |
+          delimiter="$(node -e 'console.log(require("node:crypto").randomUUID())')"
+          echo "::stop-commands::$delimiter"
+          set +e
+          pnpm exec tsx scripts/crawl/scheduler.ts check
+          status=$?
+          echo "::$delimiter::"
+          if [ "$status" -ne 0 ]; then exit "$status"; fi

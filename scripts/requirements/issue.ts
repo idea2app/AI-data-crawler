@@ -1,7 +1,7 @@
 import * as core from '@actions/core';
 import { context, getOctokit } from '@actions/github';
 
-import { issueNumber } from './ai-common.ts';
+import { issueNumber } from '../ai/common.ts';
 
 const github = getOctokit(process.env.GH_TOKEN!);
 

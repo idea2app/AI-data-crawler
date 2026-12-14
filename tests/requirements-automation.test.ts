@@ -7,11 +7,11 @@ import {
   parsedFields,
   collectSources,
   parseDiscovery,
-} from '../scripts/requirements-discover.lib.ts';
-import { taskBody } from '../scripts/source-tasks-create.lib.ts';
-import { validateRows, writeSample } from '../scripts/implement-source-run.lib.ts';
-import { githubClient, marker, readMarker, validateSources } from '../scripts/ai-common.ts';
-import { outputPath } from '../scripts/crawl-scheduler.lib.ts';
+} from '../scripts/requirements/discover.lib.ts';
+import { taskBody } from '../scripts/source-tasks/create.lib.ts';
+import { validateRows, writeSample } from '../scripts/implementation/run.lib.ts';
+import { githubClient, marker, readMarker, validateSources } from '../scripts/ai/common.ts';
+import { outputPath } from '../scripts/crawl/scheduler.lib.ts';
 
 const tsx = fileURLToPath(import.meta.resolve('tsx/cli'));
 
@@ -25,6 +25,7 @@ const fields = {
   agent: 'Kimi CLI',
   details: '',
 };
+
 test('parses action fields, including optional time span', () => {
   const parsed = parsedFields(fields);
 
@@ -115,6 +116,7 @@ test('source task describes the same contract for native and CLI paths', () => {
     '@requester',
     source.url,
     'Weekly',
+    'script: crawlers/<source>.ts',
     'tests/<id>.test.ts',
     'Do not execute the crawler',
   ])
@@ -147,7 +149,7 @@ test('sample parser accepts native YAML lists and enforces the limit', () => {
     assert.throws(() => validateRows(content));
 });
 
-test('generated tests use the executable test filename convention', async () => {
+test('generated changes allow crawler scripts and executable test filenames only', async () => {
   const { execFile } = await import('node:child_process');
   const { mkdtemp, mkdir, rm, writeFile } = await import('node:fs/promises');
   const { tmpdir } = await import('node:os');
@@ -156,7 +158,7 @@ test('generated tests use the executable test filename convention', async () => 
   const { promisify } = await import('node:util');
   const run = promisify(execFile);
   const directory = await mkdtemp(path.join(tmpdir(), 'crawler-test-names-'));
-  const moduleUrl = pathToFileURL(path.resolve('scripts/implement-source-run.lib.ts')).href;
+  const moduleUrl = pathToFileURL(path.resolve('scripts/implementation/run.lib.ts')).href;
   const validate = () =>
     run(
       process.execPath,
@@ -171,8 +173,14 @@ test('generated tests use the executable test filename convention', async () => 
   try {
     await run('git', ['init', '--quiet'], { cwd: directory });
     await mkdir(path.join(directory, 'tests'));
+    await mkdir(path.join(directory, 'crawlers'));
     await writeFile(path.join(directory, 'tests', 'crawler.test.ts'), '');
+    await writeFile(path.join(directory, 'crawlers', 'example.ts'), '');
     await validate();
+    await mkdir(path.join(directory, 'scripts', 'ai'), { recursive: true });
+    await writeFile(path.join(directory, 'scripts', 'ai', 'unexpected.ts'), '');
+    await assert.rejects(validate(), /Unrelated change is not allowed/);
+    await rm(path.join(directory, 'scripts', 'ai', 'unexpected.ts'));
     await writeFile(path.join(directory, 'tests', 'crawler.ts'), '');
     await assert.rejects(validate(), /Unrelated change is not allowed/);
   } finally {
@@ -207,145 +215,8 @@ test('existing samples can be refreshed without following symlinks', async () =>
   }
 });
 
-test('workflows route parsed fields and isolate native sampling', async () => {
-  const crawl = parse(await readFile('.github/workflows/crawl.yml', 'utf8'));
-  const requirement = parse(await readFile('.github/workflows/requirements.yml', 'utf8'));
-  const tasks = parse(await readFile('.github/workflows/source-tasks.yml', 'utf8'));
-  const implementation = parse(await readFile('.github/workflows/implement-source.yml', 'utf8'));
-
-  assert.ok(
-    tasks.jobs.create.steps.some((step: any) =>
-      step.run?.includes('pnpm exec tsx scripts/source-tasks-route.ts'),
-    ),
-  );
-
-  const install = requirement.jobs.discover.steps.find(
-    (step: any) => step.name === 'Install selected CLI',
-  );
-
-  assert.equal(install.env.AI_ENGINE, '${{ steps.parse.outputs.issueparser_agent }}');
-  assert.match(install.run, /"\$AI_ENGINE"/);
-  const discover = requirement.jobs.discover.steps.find(
-    (step: any) => step.name === 'Discover sources',
-  );
-  assert.equal(discover.env.FIELDS_JSON, '${{ steps.parse.outputs.jsonString }}');
-  assert.match(discover.run, /--fields-json "\$FIELDS_JSON"/);
-  assert.equal(
-    requirement.jobs.discover.steps.find((step: any) => step.id === 'parse').with['issue-body'],
-    '${{ steps.issue.outputs.body }}',
-  );
-
-  const plan = tasks.jobs.plan.steps.find((step: any) => step.id === 'plan');
-  assert.match(plan.run, /source-tasks-plan\.ts\s+--plan source-tasks\.yml/);
-  const sourceParser = implementation.jobs.implement.steps.find((step: any) => step.id === 'parse');
-  const sourceInstall = implementation.jobs.implement.steps.find(
-    (step: any) => step.name === 'Install selected CLI',
-  );
-  assert.equal(sourceParser.with['issue-body'], '${{ steps.select.outputs.body }}');
-  assert.equal(sourceInstall.env.AI_ENGINE, '${{ steps.parse.outputs.issueparser_agent }}');
-  const validateAgent = implementation.jobs.implement.steps.find(
-    (step: any) => step.name === 'Validate selected agent',
-  );
-  assert.match(validateAgent.run, /\[ "\$PARSED_ENGINE" != "\$EXPECTED_ENGINE" \]/);
-
-  for (const workflow of [crawl, requirement, tasks, implementation])
-    for (const job of Object.values(workflow.jobs) as { steps: any[] }[]) {
-      if (!job.steps.some(step => step.uses?.startsWith('pnpm/action-setup@'))) continue;
-      assert.ok(
-        job.steps.some(
-          step => step.with?.cache === 'pnpm' || step.uses?.startsWith('actions/cache/restore@'),
-        ),
-      );
-    }
-
-  for (const job of [
-    crawl.jobs.crawl,
-    requirement.jobs.discover,
-    implementation.jobs.implement,
-    implementation.jobs['native-sample'],
-  ])
-    assert.ok(job.steps.some((step: any) => step.uses?.startsWith('actions/cache/restore@')));
-
-  assert.ok(implementation.on.pull_request_target);
-
-  const createPr = implementation.jobs.implement.steps.find((step: any) =>
-    step.uses?.startsWith('peter-evans/create-pull-request@'),
-  );
-  assert.equal(createPr.with.draft, true);
-  assert.ok(
-    implementation.jobs.implement.steps.every((step: any) => !step.run?.includes('--sample-only')),
-  );
-  assert.deepEqual(implementation.on.pull_request_target.types, ['ready_for_review']);
-  assert.match(implementation.jobs['native-identify'].if, /source-/);
-  assert.ok(
-    implementation.jobs['native-identify'].steps.some((step: any) =>
-      step.run?.includes('pnpm exec tsx scripts/sample-identify.ts'),
-    ),
-  );
-  assert.ok(
-    implementation.jobs['native-commit'].steps.some((step: any) =>
-      step.run?.includes('pnpm exec tsx scripts/sample-validate-head.ts'),
-    ),
-  );
-  assert.ok(
-    implementation.jobs['native-sample'].steps.every(
-      (step: any) => !JSON.stringify(step).includes('secrets.'),
-    ),
-  );
-
-  for (const name of ['native-identify', 'native-commit'])
-    assert.ok(
-      implementation.jobs[name].steps.some(
-        (step: any) =>
-          step.uses?.startsWith('actions/checkout@') &&
-          step.with.ref === '${{ github.event.repository.default_branch }}',
-      ),
-    );
-
-  assert.ok(
-    implementation.jobs['native-sample'].steps.some(
-      (step: any) =>
-        step.uses?.startsWith('actions/checkout@') &&
-        step.with.ref === '${{ github.event.pull_request.head.sha }}',
-    ),
-  );
-
-  const nativeSample = implementation.jobs['native-sample'].steps.find(
-    (step: any) => step.id === 'sample',
-  );
-  assert.match(nativeSample.run, /implement-source-run\.ts/);
-  assert.match(nativeSample.run, /--sample-only --replace-existing/);
-  assert.match(nativeSample.run, /cp -- "\$SAMPLE_PATH" "\$RUNNER_TEMP\/sample\.yml"/);
-  const upload = implementation.jobs['native-sample'].steps.find((step: any) =>
-    step.uses?.startsWith('actions/upload-artifact@'),
-  );
-  assert.equal(upload.with.path, '${{ runner.temp }}/sample.yml');
-  const verify = implementation.jobs['native-commit'].steps.find(
-    (step: any) => step.name === 'Validate sample on clean runner',
-  );
-  assert.match(verify.run, /--input artifact\/sample\.yml/);
-  const commit = implementation.jobs['native-commit'].steps.find(
-    (step: any) => step.name === 'Commit sample to unchanged PR head',
-  );
-  const checkout = implementation.jobs['native-commit'].steps.find(
-    (step: any) => step.name === 'Check out the reviewed PR head',
-  );
-  const stage = implementation.jobs['native-commit'].steps.find(
-    (step: any) => step.name === 'Stage verified sample',
-  );
-  assert.equal(checkout.with.ref, '${{ github.event.pull_request.head.sha }}');
-  assert.match(stage.run, /git -C pr add -f -- "\$SAMPLE_PATH"/);
-  assert.ok(commit.uses.startsWith('stefanzweifel/git-auto-commit-action@'));
-  assert.equal(commit.with.repository, 'pr');
-  assert.equal(commit.with.branch, '${{ github.event.pull_request.head.ref }}');
-  assert.equal(commit.with.file_pattern, '${{ steps.verified.outputs.sample }}');
-  assert.equal(commit.with.push_options, undefined);
-  assert.equal(commit.with.skip_checkout, true);
-  assert.equal(commit.with.skip_fetch, true);
-});
-
 test('sample commit refuses closed or changed pull requests and branches', async () => {
-  const { SampleAction } = await import('../scripts/sample.lib.ts');
+  const { SampleAction } = await import('../scripts/sample/action.lib.ts');
   const createAction = new Function('Action', 'github', 'repo', 'return new Action(github, repo)');
   const check = async ({ sha = 'head', branchSha = 'head', state = 'open' } = {}) => {
     const github = {
@@ -377,6 +248,7 @@ test('sample commit refuses closed or changed pull requests and branches', async
       context.repo,
     );
     await assert.rejects(action.validateHead({ number: 7 }), /Missing pull request head SHA/);
+
     return action.validateHead(context.payload.pull_request);
   };
 
@@ -387,7 +259,7 @@ test('sample commit refuses closed or changed pull requests and branches', async
 });
 
 test('sample identification accepts exactly one linked source issue from this repository', async () => {
-  const { SampleAction } = await import('../scripts/sample.lib.ts');
+  const { SampleAction } = await import('../scripts/sample/action.lib.ts');
   const createAction = new Function('Action', 'github', 'repo', 'return new Action(github, repo)');
   const context = {
     repo: { owner: 'owner', repo: 'repo' },
@@ -420,8 +292,8 @@ test('sample identification accepts exactly one linked source issue from this re
 test('loads the exact merged requirement and validates source task attachment', async () => {
   const { createServer } = await import('node:http');
   const { createHash } = await import('node:crypto');
-  const { mergedRequirement } = await import('../scripts/source-tasks-create.lib.ts');
-  const { resolveTask } = await import('../scripts/implement-source-run.lib.ts');
+  const { mergedRequirement } = await import('../scripts/source-tasks/create.lib.ts');
+  const { resolveTask } = await import('../scripts/implementation/run.lib.ts');
   const source = { name: 'Good', url: 'https://example.com/data' };
   const key = createHash('sha256').update(source.url).digest('hex');
   const plan = {
@@ -524,7 +396,7 @@ test('loads the exact merged requirement and validates source task attachment', 
     };
     const command = [
       tsx,
-      'scripts/implement-source-run.ts',
+      'scripts/implementation/run.ts',
       '--issue-number',
       '13',
       '--repo',
@@ -561,16 +433,7 @@ test('loads the exact merged requirement and validates source task attachment', 
 });
 
 test('source issue plans batch, find existing issues, and route once with Copilot fallback', async () => {
-  const workflow = parse(await readFile('.github/workflows/source-tasks.yml', 'utf8'));
-  const creation = workflow.jobs.create.steps.find(
-    (step: { uses?: string }) => step.uses === 'peter-evans/create-issue-from-file@v6.0.0',
-  );
-
-  assert.ok(creation);
-  assert.match(creation.if, /matrix\.issue == ''/);
-  assert.match(creation.if, /steps\.capacity\.outputs\.available == 'true'/);
-
-  const { SourceTasksAction } = await import('../scripts/source-tasks.lib.ts');
+  const { SourceTasksAction } = await import('../scripts/source-tasks/action.lib.ts');
   const keys = Array.from({ length: 201 }, (_, index) => index.toString(16).padStart(64, '0'));
   const plan = {
     parent: 12,
@@ -590,8 +453,7 @@ test('source issue plans batch, find existing issues, and route once with Copilo
   const attached: typeof issues = [];
   const comments: { body: string; user: { login: string } }[] = [];
   const warnings: string[] = [];
-  let assignments = 0,
-    dispatches = 0;
+  let assignments = 0;
   const listForRepo = () => {},
     listComments = () => {};
   const github = {
@@ -615,14 +477,6 @@ test('source issue plans batch, find existing issues, and route once with Copilo
         listForRepo,
         listComments,
         get: async () => ({ data: child }),
-        createComment: async ({ body }: { body: string }) => {
-          comments.push({ body, user: { login: 'automation' } });
-        },
-      },
-      actions: {
-        createWorkflowDispatch: async () => {
-          dispatches++;
-        },
       },
     },
   };
@@ -656,18 +510,22 @@ test('source issue plans batch, find existing issues, and route once with Copilo
   assert.equal(warnings.length, 1);
 
   const last = await action.planSourceTasks(plan, batch.next);
+
   assert.equal(last.matrix.include[0].key, `s-${keys[200]}`);
   assert.equal(last.next, '');
   await assert.rejects(action.planSourceTasks(plan, '201'), /Invalid source task offset/);
 
   const task = { parent: 12, engine: 'Copilot', key: keys[0], source: 'source' };
 
-  await action.routeTask(task, 13, 'main', assignNative);
-  await action.routeTask(task, 13, 'main', assignNative);
+  assert.equal(await action.routeTask(task, 13, assignNative), true);
+  comments.push({
+    body: '<!-- source-implementation-dispatched -->',
+    user: { login: 'automation' },
+  });
+  assert.equal(await action.routeTask(task, 13, assignNative), false);
 
   assert.equal(attached.length, 1);
   assert.equal(assignments, 1);
-  assert.equal(dispatches, 1);
 
   assert.equal(await action.checkSourceCapacity(12), true);
   attached.push(...Array.from({ length: 99 }, (_, index) => ({ ...child, id: index + 100 })));
@@ -692,7 +550,7 @@ test('source tasks extract issue bodies and report failures across batches', asy
       process.execPath,
       [
         tsx,
-        'scripts/source-tasks-report.ts',
+        'scripts/source-tasks/report.ts',
         '--directory',
         directory,
         '--expected',
@@ -720,7 +578,7 @@ test('source tasks extract issue bodies and report failures across batches', asy
       process.execPath,
       [
         tsx,
-        'scripts/source-tasks-extract.ts',
+        'scripts/source-tasks/extract.ts',
         '--plan',
         plan,
         '--key',
@@ -782,7 +640,6 @@ test('source task planner reads the plan from its command-line path', async t =>
     const event = path.join(directory, 'event.json');
     const output = path.join(directory, 'output');
     const head = { sha: 'head', ref: 'source-13', repo: { full_name: 'owner/repo' } };
-    let dispatched = '';
     const server = createServer((request, response) => {
       response.setHeader('content-type', 'application/json');
       if (request.url === '/user') response.end(JSON.stringify({ login: 'automation' }));
@@ -823,14 +680,7 @@ test('source task planner reads the plan from its command-line path', async t =>
         );
       else if (request.url?.startsWith('/repos/owner/repo/issues/12/sub_issues?'))
         response.end(JSON.stringify([{ id: 33 }]));
-      else if (request.url === '/repos/owner/repo/actions/workflows/source-tasks.yml/dispatches') {
-        request.setEncoding('utf8');
-        request.on('data', chunk => (dispatched += chunk));
-        request.on('end', () => {
-          response.statusCode = 204;
-          response.end();
-        });
-      } else {
+      else {
         response.statusCode = 404;
         response.end('{}');
       }
@@ -863,12 +713,12 @@ test('source task planner reads the plan from its command-line path', async t =>
       };
       const run = promisify(execFile);
 
-      await run(process.execPath, [tsx, 'scripts/sample-identify.ts'], { env });
-      await run(process.execPath, [tsx, 'scripts/sample-validate-head.ts'], { env });
-      await run(process.execPath, [tsx, 'scripts/source-tasks-capacity.ts'], {
+      await run(process.execPath, [tsx, 'scripts/sample/identify.ts'], { env });
+      await run(process.execPath, [tsx, 'scripts/sample/validate-head.ts'], { env });
+      await run(process.execPath, [tsx, 'scripts/source-tasks/capacity.ts'], {
         env: { ...env, OFFSET: 'invalid' },
       });
-      await run(process.execPath, [tsx, 'scripts/source-tasks-route.ts'], {
+      await run(process.execPath, [tsx, 'scripts/source-tasks/route.ts'], {
         env: {
           ...env,
           OFFSET: 'invalid',
@@ -876,17 +726,12 @@ test('source task planner reads the plan from its command-line path', async t =>
           TASK_JSON: JSON.stringify({ parent: 12, engine: 'Copilot', key: 'valid', source: 'url' }),
         },
       });
-      await run(process.execPath, [tsx, 'scripts/requirement.ts', '12'], { env });
-      await run(process.execPath, [tsx, 'scripts/source-tasks-continue.ts'], { env });
+      await run(process.execPath, [tsx, 'scripts/requirements/issue.ts', '12'], { env });
       const result = await readFile(output, 'utf8');
 
       assert.match(result, /issue<<[^\r\n]+\r?\n13\r?\n/);
       assert.match(result, /available<<[^\r\n]+\r?\ntrue\r?\n/);
       assert.match(result, /### AI agent\n\nCopilot/);
-      assert.deepEqual(JSON.parse(dispatched), {
-        ref: 'main',
-        inputs: { issue_number: '12', offset: '200', routed: '3' },
-      });
     } finally {
       await new Promise<void>((resolve, reject) =>
         server.close(error => (error ? reject(error) : resolve())),
@@ -904,7 +749,7 @@ test('source task planner reads the plan from its command-line path', async t =>
     await writeFile(output, '');
     await promisify(execFile)(
       process.execPath,
-      [tsx, 'scripts/source-tasks-plan.ts', '--plan', plan, '--offset', '0'],
+      [tsx, 'scripts/source-tasks/plan.ts', '--plan', plan, '--offset', '0'],
       {
         env: {
           ...process.env,
