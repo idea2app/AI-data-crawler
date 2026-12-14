@@ -1,0 +1,85 @@
+name: Discover requirement sources
+on:
+  issues:
+    types: [opened, labeled]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: Open requirement issue number
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: requirement-discovery-${{ github.event.issue.number || inputs.issue_number }}
+  cancel-in-progress: false
+jobs:
+  discover:
+    if: github.event_name == 'workflow_dispatch' || (contains(github.event.issue.labels.*.name, 'documentation') && (github.event.action == 'opened' || github.event.label.name == 'documentation'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+        with:
+          version: 12
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v5.0.4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+      - run: pnpm install --frozen-lockfile --ignore-scripts --config.strict-dep-builds=false
+      - name: Read requirement issue
+        id: issue
+        run: pnpm exec tsx scripts/requirements/issue.ts "$ISSUE_NUMBER"
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+      - uses: stefanbuck/github-issue-parser@v3.2.5
+        id: parse
+        with:
+          template-path: .github/ISSUE_TEMPLATE/crawl-request.yml
+          issue-body: ${{ steps.issue.outputs.body }}
+      - name: Install selected CLI
+        env:
+          AI_ENGINE: ${{ steps.parse.outputs.issueparser_agent }}
+        run: >-
+          pnpm exec tsx scripts/ai/install.ts --engine
+          "$AI_ENGINE"
+      - name: Discover sources
+        id: discover
+        run: >-
+          pnpm exec tsx scripts/requirements/discover.ts
+          --issue-number "$ISSUE_NUMBER"
+          --fields-json "$FIELDS_JSON"
+          --repo ${{ github.repository }}
+        env:
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+          FIELDS_JSON: ${{ steps.parse.outputs.jsonString }}
+          GH_TOKEN: ${{ secrets.GH_TOKEN }}
+          COPILOT_GITHUB_TOKEN: ${{ secrets.COPILOT_GITHUB_TOKEN }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          QODER_PERSONAL_ACCESS_TOKEN: ${{ secrets.QODER_PERSONAL_ACCESS_TOKEN }}
+          MOONSHOT_API_KEY: ${{ secrets.MOONSHOT_API_KEY }}
+          KILO_CONFIG_CONTENT: ${{ secrets.KILO_CONFIG_CONTENT }}
+      - uses: peter-evans/create-pull-request@v8.1.3
+        with:
+          token: ${{ secrets.GH_TOKEN }}
+          add-paths: document/
+          branch: requirements-${{ github.event.issue.number || inputs.issue_number }}
+          commit-message: 'Discover sources for #${{ github.event.issue.number || inputs.issue_number }}'
+          title: 'Discover sources for #${{ github.event.issue.number || inputs.issue_number }}'
+          body: |
+            Review the discovered sources before merging.
+
+            <!-- requirements-document:${{ steps.discover.outputs.directory }} -->
+
+            Closes #${{ github.event.issue.number || inputs.issue_number }}
